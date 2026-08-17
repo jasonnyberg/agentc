@@ -22,18 +22,6 @@ It is a *consumer/application* of AgentC facilities:
   `option_quote`, `option_chain_snapshot`, `history_sample`, `highlight`).
 - `include/markethub/market_hub.h` — pub/sub hub: subscriptions, quote cache,
   bounded/downsampled history, highlight engine, fixture ingest.
-- `include/markethub/brokerage_provider.h` — provider-owned brokerage auth/API
-  request boundary for TradeStation and Schwab. Builds OAuth URLs, token
-  exchange/refresh POST specs, and market-data GET specs without executing live
-  HTTP or moving credentials/tokens into Edict/worker state. TradeStation is the
-  preferred provider path; Schwab remains supported behind the same interface.
-- `markethub_live_smoke` — optional libcurl-linked operator harness for Phase 4
-  live-provider testing. It reads local `tradestation.local.json` /
-  `schwab.local.json` plus token files from `AGENTC_MARKETHUB_CONFIG_DIR`,
-  `GREEKSCOPE_CONFIG_DIR`, or `~/GreekScope/config`; injects bearer tokens only
-  inside the native process; executes one request spec; and publishes a minimal
-  live underlying quote as a canonical hub event. It never prints tokens or
-  client secrets.
 - `src/` — implementations.
 - `facade/greekscope_facade.cpp` — AgentC-owned `extern "C"` façade over the
   DeltaGUI/GreekScope GEX analytics capability (Phase 1 transitional bridge).
@@ -41,76 +29,16 @@ It is a *consumer/application* of AgentC facilities:
   built only when that tree is present (`AGENTC_MARKETHUB_DELTAGUI_ROOT`).
 - `tests/` — `markethub_tests` (hub MVP + highlights + TCC bridge demo).
 
-## Live smoke harness
+## TradeStation/Schwab brokerage provider boundary (moved)
 
-After OAuth has created local provider config/token files, run for example:
-
-```bash
-./markethub/live_backend_smoke.sh --all --symbol AMD --mode underlying
-
-# Or call the native harness directly:
-./build/markethub/markethub_live_smoke --provider tradestation --symbol AMD --mode underlying
-./build/markethub/markethub_live_smoke --provider schwab --symbol AMD --mode underlying
-```
-
-Use `live_backend_smoke.sh --mode auth-url` to print provider authorization URLs
-without exposing client secrets, and `--mode token-status` to check local token
-freshness without making provider market-data calls. The default config directory
-is `AGENTC_MARKETHUB_CONFIG_DIR`, then `GREEKSCOPE_CONFIG_DIR`, then
-`~/GreekScope/config`.
-
-Expected local file shape:
-
-```jsonc
-// <config-dir>/tradestation.local.json or <config-dir>/schwab.local.json
-{
-  "client_id": "[REDACTED]",
-  "client_secret": "[REDACTED]",
-  "redirect_uri": "http://localhost:8080/callback",
-  "symbol": "AMD",
-  "strike_count": 12
-}
-```
-
-```jsonc
-// <config-dir>/tradestation_tokens.local.json or <config-dir>/schwab_tokens.local.json
-{
-  "access_token": "[REDACTED]",
-  "refresh_token": "[REDACTED]",
-  "expires_at_unix": 4102444800,
-  "refresh_expires_at_unix": 4102444800
-}
-```
-
-Keep those files outside git (or under an ignored local path) and preferably
-`chmod 600` them before live testing.
-
-### Opt-in automated live tests
-
-Live broker tests are registered with CTest but are skipped unless explicitly
-enabled. After creating the local config/token files above, run:
-
-```bash
-cmake --build build --target markethub_live_smoke -j2
-
-MARKETHUB_LIVE_TESTS=1 \
-AGENTC_MARKETHUB_CONFIG_DIR="$HOME/GreekScope/config" \
-ctest --test-dir build -L live --output-on-failure
-```
-
-To run only TradeStation:
-
-```bash
-MARKETHUB_LIVE_TESTS=1 \
-AGENTC_MARKETHUB_CONFIG_DIR="$HOME/GreekScope/config" \
-ctest --test-dir build -R 'markethub_live_tradestation' --output-on-failure
-```
-
-The live CTest entries use `live_backend_smoke.sh --require-live`; without
-`MARKETHUB_LIVE_TESTS=1`, or when the provider's local credential/token files
-are absent, they return CTest skip code 77 instead of failing the normal unit
-suite. Optional environment knobs: `MARKETHUB_SYMBOL`, `MARKETHUB_STRIKE_COUNT`,
-and `MARKETHUB_BUILD_DIR`.
+The provider-owned brokerage auth/API request boundary (`brokerage_provider.h`
+/ `.cpp`), its gtest coverage, and the live-provider smoke harness
+(`markethub_live_smoke` / `live_backend_smoke.sh`) have moved out of this
+project into the standalone `~/brokerage-provider` project so they can be
+built/run independently and imported elsewhere (e.g. DeltaGUI) without a
+dependency on AgentC. See that project's README for build, live-smoke, and
+opt-in live-test instructions. This module no longer builds, tests, or links
+against them.
 
 ## DeltaGUI backend-contract compatibility
 

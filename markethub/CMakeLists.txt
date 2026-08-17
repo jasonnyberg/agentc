@@ -12,26 +12,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # ---------------------------------------------------------------------------
 
 # --- Hub library: standalone, std-only -------------------------------------
+# TradeStation/Schwab brokerage auth/API request boundary has moved out of
+# this project into the standalone ~/brokerage-provider project (see its
+# README for provenance). This module no longer builds or tests it.
 add_library(markethub STATIC
-    src/brokerage_provider.cpp
     src/market_event.cpp
     src/market_hub.cpp
 )
 target_include_directories(markethub PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(markethub PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(markethub PRIVATE pthread)
-
-# Native/operator live smoke harness. Kept out of the std-only hub library so
-# credentials, bearer tokens, curl handles, and network execution remain local
-# to an explicit tool process instead of becoming hub/Edict state.
-find_package(CURL QUIET)
-if(CURL_FOUND)
-    add_executable(markethub_live_smoke tools/markethub_live_smoke.cpp)
-    target_link_libraries(markethub_live_smoke PRIVATE markethub CURL::libcurl pthread)
-    target_compile_options(markethub_live_smoke PRIVATE -Wall -Wextra -Werror)
-else()
-    message(STATUS "markethub: libcurl not found; live smoke harness disabled")
-endif()
 
 # --- Phase 1 transitional façade over DeltaGUI/GreekScope GEX analytics ----
 # Compiled directly from the sibling DeltaGUI tree (read-only; never modified).
@@ -74,7 +64,6 @@ if(AGENTC_ENABLE_TCC AND AGENTC_TCC_INCLUDE_DIR AND AGENTC_TCC_LIBRARY)
 endif()
 
 add_executable(markethub_tests
-    tests/brokerage_provider_test.cpp
     tests/market_hub_test.cpp
     tests/facade_bridge_test.cpp
 )
@@ -101,6 +90,15 @@ add_executable(markethub_compat_backend tools/markethub_compat_backend.cpp)
 target_link_libraries(markethub_compat_backend PRIVATE markethub pthread)
 target_compile_options(markethub_compat_backend PRIVATE -Wall -Wextra -Werror)
 
+# SELinux: the binary must have bin_t context to be executable by systemd.
+# This runs after every link. If SELinux is not present or the user lacks
+# permission, it is skipped silently.  For permanent policy, run once:
+#   sudo semanage fcontext -a -t bin_t '<path-to-markethub_compat_backend>'
+add_custom_command(TARGET markethub_compat_backend POST_BUILD
+    COMMAND /bin/sh ${CMAKE_CURRENT_SOURCE_DIR}/relabel.sh
+            $<TARGET_FILE:markethub_compat_backend>
+    COMMENT "Relabeling markethub_compat_backend for SELinux (bin_t) if available")
+
 add_test(NAME markethub_compat_backend_schwab
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_backend_compat.sh
             --no-build --schwab
@@ -115,21 +113,7 @@ add_test(NAME markethub_compat_backend_tradestation
 set_tests_properties(markethub_compat_backend_tradestation PROPERTIES
     LABELS "markethub;compat")
 
-if(CURL_FOUND)
-    function(add_markethub_live_test test_name provider mode)
-        add_test(NAME ${test_name}
-            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/live_backend_smoke.sh
-                    --require-live
-                    --provider ${provider}
-                    --mode ${mode}
-                    --build-dir ${CMAKE_BINARY_DIR})
-        set_tests_properties(${test_name} PROPERTIES
-            LABELS "markethub;live;brokerage"
-            SKIP_RETURN_CODE 77)
-    endfunction()
-
-    add_markethub_live_test(markethub_live_tradestation_underlying tradestation underlying)
-    add_markethub_live_test(markethub_live_tradestation_option_search tradestation option-search)
-    add_markethub_live_test(markethub_live_schwab_underlying schwab underlying)
-    add_markethub_live_test(markethub_live_schwab_option_chain schwab option-chain)
-endif()
+# Live TradeStation/Schwab brokerage smoke tests moved to the standalone
+# ~/brokerage-provider project along with brokerage_provider.{h,cpp} and
+# markethub_live_smoke.cpp. Run them there: see its README for
+# `ctest -L live` instructions.

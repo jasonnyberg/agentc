@@ -1,6 +1,6 @@
 # Goal: G117 — AgentC / DeltaGUI Market Data Hub Integration
 
-**Status**: IN PROGRESS — Phases 0–3 implemented and verified 2026-07-07; provider auth/API request boundary added 2026-07-09; Phase 4 live-ingest/migration path remains
+**Status**: IN PROGRESS — Phases 0–3 implemented and verified 2026-07-07; provider auth/API request boundary added 2026-07-09; DeltaGUI backend-contract compatibility server + checks landed 2026-07-12; Phase 4 live-ingest/migration path remains
 **Created**: 2026-06-21
 **Redesigned**: 2026-07-07
 **Parent/Track**: AgentC Market Data Hub / TinyCC Native Interoperability / Downstream Applications
@@ -264,6 +264,21 @@ Define canonical additive schemas for at least:
 - Boundary remains native-only and non-executing: request specs redact Authorization headers and do not persist or expose live tokens/credentials to Edict/Listree/worker envelopes.
 - **Verification**: TDD red compile failure observed for missing `markethub/brokerage_provider.h`; implementation then passed `PATH=/usr/bin:/usr/sbin:$PATH /usr/bin/cmake --build build --target markethub_tests -j2 && ./build/markethub/markethub_tests` (17/17) and full `./build/edict/edict_tests` (210/210).
 - **Remaining**: execute these request specs in a provider-owned native adapter, normalize live responses into hub events, expose Edict-facing provider/hub configuration, and migrate DeltaGUI toward hub subscription.
+
+### 2026-07-12
+- Added `markethub/tools/markethub_compat_backend.cpp` — standalone HTTP server (no libcurl, no external deps) that mirrors the DeltaGUI `greekscope_backend_cpp` fixture/local route contract. Serves all 14+ routes from DeltaGUI's `check_backend_cpp.sh` and `check_backend_tradestation.sh`: `/api/health`, `/api/config` + `/api/config/status` alias, `/api/auth/{provider}/status` (full token_status shape), `/api/ready` (503), `/api/market/options?fixture=true` (17-field MarketSnapshot contracts), `/api/quotes/status` (with `sequence`, `symbol`, `stale`, `partial`, `time`), `/api/quotes/cache` (with `sequence` + full per-quote fields: `implied_volatility`, `open_interest`, `volume`, `sequence`, `timestamp`), `/api/stream/status`, `/api/stream/start`, `/api/stream/deltas`, `/api/stream/fixture/generate`, `/api/stream/fixture/update`, `/api/stream/options` (501 placeholder), `/api/stream/stop`, 404 handling.
+- Added `markethub/check_backend_compat.sh` — credential-free compatibility check script that starts the AgentC backend and exercises every route with 16 assertions per provider, matching DeltaGUI's check script coverage including full contract shape validation, cache-first polling fields, stream lifecycle, fixture generate, and TradeStation upstream metadata.
+- Added `markethub/markethub-backend.service` — systemd unit file for running the compatibility backend as a managed service (defaults to Schwab on port 8765, the Godot frontend's default).
+- Wired two CTest entries (`markethub_compat_backend_schwab`, `markethub_compat_backend_tradestation`) labeled `markethub;compat` — run by default in the normal test suite, no credentials required.
+- Updated `markethub/README.md` with full compatibility route table and run commands.
+- **Verification**: `markethub_compat_backend` builds clean with `-Wall -Wextra -Werror`; compat CTest 2/2 passed (16 assertions each provider); existing `markethub_tests` 17/17 passed; DeltaGUI native checks (`check_backend_cpp.sh`, `check_backend_tradestation.sh`, `check_backend_tradestation_parity.sh`) all still pass. Backend verified running in background on port 8765 — Godot frontend's `BackendMarketDataProvider.gd` default URL works with zero Godot-side configuration changes.
+- **Remaining**: Phase 4 live-provider ingest (execute brokerage request specs against real TradeStation/Schwab APIs, normalize live responses into hub events), Edict-facing hub configuration/subscription words, and DeltaGUI subscription migration.
+
+### 2026-08-17
+- Extracted the TradeStation/Schwab brokerage-provider boundary (`markethub/include/markethub/brokerage_provider.h`, `markethub/src/brokerage_provider.cpp`, `markethub/tests/brokerage_provider_test.cpp`, `markethub/tools/markethub_live_smoke.cpp`, `markethub/live_backend_smoke.sh`) out of `agentc/markethub` into a new standalone project at `~/brokerage-provider` (namespace `agentc::markethub` → `brokerage`), so the auth/API request-spec boundary can be built/run independently and reused across projects (e.g. DeltaGUI) without an AgentC dependency.
+- `markethub`'s CMakeLists.txt/README.md no longer build, test, or reference the brokerage boundary; `markethub_compat_backend` and its CTest `compat` entries are unaffected (they never depended on `brokerage_provider.h`).
+- **Verification**: new `~/brokerage-provider` project configures/builds clean (`cmake -S . -B build && cmake --build build -j4`) and passes its gtest suite (`ctest --test-dir build`: 1/1 core test passed, 4 live tests skip cleanly without credentials). `agentc` re-verified after removal: `cmake --build build --target markethub markethub_tests markethub_compat_backend -j4` builds clean; `markethub_tests` 12/12 passed; `ctest -L compat` 2/2 passed.
+- **Remaining**: none for this extraction; Phase 4 live-provider ingest work (if resumed) now happens in `~/brokerage-provider` plus a native adapter, not in `agentc/markethub`.
 
 ## Deferral Note
 
