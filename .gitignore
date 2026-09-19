@@ -15,3 +15,7 @@ build-no-tcc
 **/schwab.local.json
 **/tradestation_tokens.local.json
 **/schwab_tokens.local.json
+
+build-pkg
+cmake
+packaging

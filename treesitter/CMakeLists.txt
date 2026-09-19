@@ -40,6 +40,19 @@ target_link_libraries(agentc_treesitter
     dl
 )
 
+if(AGENTC_INSTALL)
+    include(GNUInstallDirs)
+    install(TARGETS agentc_treesitter tree_sitter_edict
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    install(FILES tree_sitter_bridge.h structural_diff.h knowledge_graph.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/agentc/treesitter
+    )
+endif()
+
+
 # Tests
 enable_testing()
 add_executable(treesitter_tests

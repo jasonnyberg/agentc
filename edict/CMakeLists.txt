@@ -111,6 +111,34 @@ target_link_libraries(edict libedict)
 add_executable(edict_worker_exec worker_exec_main.cpp)
 target_link_libraries(edict_worker_exec libedict)
 
+if(AGENTC_INSTALL)
+    include(GNUInstallDirs)
+    install(TARGETS libedict edict edict_worker_exec
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    install(FILES
+        agentc_root1_primitives.h
+        agentc_tcc_api.h
+        agentc_worker_primitives.h
+        block_accumulator.h
+        edict_compiler.h
+        edict_intern_service.h
+        edict_repl.h
+        edict_types.h
+        edict_vm.h
+        edict_worker_runtime.h
+        pipe_io.h
+        root1_await_scheduler.h
+        static_declaration_image.h
+        static_slot_table_image.h
+        tcc_runtime.h
+        tcc_shared.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/agentc/edict
+    )
+endif()
+
 if(AGENTC_HAVE_TCC)
     set(AGENTC_TCC_LIBRARY_ROOT "${AGENTC_TCC_ROOT}")
     add_executable(agentc_tcc_worker_exec tcc_worker_exec_main.cpp tcc_worker_native.cpp)
@@ -120,6 +148,13 @@ if(AGENTC_HAVE_TCC)
         AGENTC_TCC_LIBRARY_ROOT="${AGENTC_TCC_LIBRARY_ROOT}"
     )
     target_link_libraries(agentc_tcc_worker_exec PRIVATE libedict ${AGENTC_TCC_LIBRARY} ${CMAKE_DL_LIBS} m)
+
+    if(AGENTC_INSTALL)
+        install(TARGETS agentc_tcc_worker_exec
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        )
+    endif()
+
 
     add_library(agentc_tcc_test_adapter SHARED tests/tcc_test_adapter.cpp)
     set_target_properties(agentc_tcc_test_adapter PROPERTIES OUTPUT_NAME "agentc_tcc_test_adapter")

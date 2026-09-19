@@ -1,6 +1,6 @@
 # Goal: G117 — AgentC / DeltaGUI Market Data Hub Integration
 
-**Status**: IN PROGRESS — Phases 0–3 implemented and verified 2026-07-07; provider auth/API request boundary added 2026-07-09; DeltaGUI backend-contract compatibility server + checks landed 2026-07-12; Phase 4 live-ingest/migration path remains
+**Status**: IN PROGRESS — Phases 0–3 implemented and verified 2026-07-07; provider auth/API request boundary added 2026-07-09; DeltaGUI backend-contract compatibility server + checks landed 2026-07-12; full implementation extracted to standalone `~/brokerage-provider` 2026-08-17; Phase 4 live-ingest/migration path remains (to be done in `~/brokerage-provider`, not agentc)
 **Created**: 2026-06-21
 **Redesigned**: 2026-07-07
 **Parent/Track**: AgentC Market Data Hub / TinyCC Native Interoperability / Downstream Applications
