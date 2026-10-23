@@ -73,6 +73,15 @@ The intended operator-facing configuration file is `agentc-config.json` at the p
 - `default_model`
 - `providers`
 
+### Implementation status
+The current cpp-agent runtime reads only `default_provider`, `default_model`, and
+`providers.<p>.{enabled, default_model, base_url, api_key}`. The keys `defaults.*`,
+`policy.*`, `providers.<p>.api_key_env`, and `providers.<p>.auth_json_path` are
+reserved and NOT yet enforced. Credentials are resolved from fixed environment variables
+(`GEMINI_API_KEY`/`GOOGLE_API_KEY`, `OPENAI_API_KEY`,
+`COPILOT_GITHUB_TOKEN`/`GH_TOKEN`/`GITHUB_TOKEN`) and `~/.pi/agent/auth.json`.
+A literal provider-level `api_key` and a request-level `options.api_key` are honored.
+
 ### Config semantics
 - `default_provider`: fallback provider when request omits `provider`
 - `default_model`: fallback model when request omits `model`
@@ -285,7 +294,7 @@ Timeout/option selection precedence:
 1. request `options`
 2. config `defaults`
 3. provider-local implementation defaults
-4. hard runtime caps from config `policy`
+4. hard runtime caps from config `policy` (reserved; not yet enforced)
 
 ## 8. Edict Consumption Rules
 The Edict layer should treat the response envelope as **data first**:
