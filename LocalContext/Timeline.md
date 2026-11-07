@@ -1,3 +1,6 @@
+### 2026-11-07
+- HRM housekeeping: reconciled Dashboard with repo state. The 2026-10-23 docs audit (commit 61273b8) already applied the section-A doc fixes from `notes/discrepancies.md`; code-side findings B1–B8 remain open and are summarized in the Dashboard. Found that `.gitignore` ignored `cmake/` and `packaging/` even though `CMakeLists.txt` references `cmake/agentc.pc.in`; removed those two ignore entries so the files can be committed (not yet committed). Re-ran `edict_tests`: 210/210.
+
 ### 2026-09-20
 - Advanced 🔗[G117](./Knowledge/Goals/G117-DeltaGuiBackendToolAdapterExploration/index.md) with native TradeStation execution parity in standalone `~/brokerage-provider`: added a market-data-only C ABI compiling DeltaGUI's actual provider/REST/stream/cache sources read-only, a native smoke tool, fixture/safety tests, an AgentC isolated-TCC import proof, and opt-in live REST/stream CTests. Verified default CTest 13/13, live 2/2 (OAuth refresh, 916-contract AMD snapshot, connected underlying/options streams), no-DeltaGUI 8/8. No account/balance/position/order surface exists and `~/DeltaGUI` was not modified. Next: top-style terminal dashboard plus MarketHub/Edict subscription integration.
 

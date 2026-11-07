@@ -17,5 +17,3 @@ build-no-tcc
 **/schwab_tokens.local.json
 
 build-pkg
-cmake
-packaging
