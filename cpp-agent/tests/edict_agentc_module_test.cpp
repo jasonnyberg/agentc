@@ -61,7 +61,7 @@ std::string launcherPath() {
     return (std::filesystem::path(TEST_SOURCE_DIR) / "edict.sh").string();
 }
 
-std::string runEdictScript(const std::string& script) {
+std::string runEdictScript(const std::string& script, bool expectSuccess = true) {
     const auto tempDir = std::filesystem::temp_directory_path();
     const auto scriptPath = tempDir / "agentc_module_test.ed";
     const auto outputPath = tempDir / "agentc_module_test.out";
@@ -73,7 +73,9 @@ std::string runEdictScript(const std::string& script) {
 
     const std::string command = edictBinaryPath() + " - < " + scriptPath.string() + " > " + outputPath.string();
     const int rc = std::system(command.c_str());
-    EXPECT_EQ(rc, 0) << "Edict command failed: " << command;
+    if (expectSuccess) {
+        EXPECT_EQ(rc, 0) << "Edict command failed: " << command;
+    }
 
     const std::string output = readFile(outputPath);
     std::error_code ec;
@@ -181,6 +183,25 @@ summary to_json! print
     EXPECT_EQ(parsed["shell"]["output"].get<std::string>(), "shell-ok");
 
     std::filesystem::remove_all(dir, ec);
+}
+
+TEST(EdictAgentcModuleTest, PrivilegedToolPrimitivesAreGatedUnlessUsedThroughWrappers) {
+    const std::string moduleSource = readFile(modulePath());
+
+    std::ostringstream script;
+    script << "[" << extensionsLibPath() << "] [" << extensionsHeaderPath() << "] resolver.import! @ext\n";
+    script << "[" << runtimeLibPath() << "] [" << runtimeHeaderPath() << "] resolver.import! @runtimeffi\n";
+    script << moduleSource << "\n";
+    // The wrapper scopes the grant: status is blocked again afterwards.
+    script << "[printf gate-ok] agentc_shell! / unsafe_extensions_status print\n";
+    // A raw import call must be refused while the gate is closed, so the
+    // marker after it must never print.
+    script << "[printf raw] ext.agentc_ext_string_to_cstr_ltv! 65536 ext.agentc_ext_shell_exec_json_cstr! /\n";
+    script << "[raw-call-ran] print\n";
+
+    const std::string output = runEdictScript(script.str(), /*expectSuccess=*/false);
+    EXPECT_NE(output.find("block"), std::string::npos) << output;
+    EXPECT_EQ(output.find("raw-call-ran"), std::string::npos) << output;
 }
 
 TEST(EdictAgentcModuleTest, ProviderCarriesToolSurfaceUnderCuratedLauncher) {

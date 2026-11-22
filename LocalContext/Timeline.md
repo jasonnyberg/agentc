@@ -1,3 +1,6 @@
+### 2026-11-07 (code fixes)
+- Closed discrepancy findings B1, B2, B3, B4, B6, B7, B8 (B5 pi, deprioritized, remains open): installed package is self-contained (launcher + kernels + extensions/runtime/modules + tcc support) and verified without the build tree or ~/tinycc; privileged tool primitives gated behind `unsafe_extensions_allow` with scoped curated wrappers; `policy.max_request_bytes` and `api_key_env` enforced and unread config keys removed; kanren C ABI renamed `agentc_logic_runtime_*`; FetchContent hashes pinned; tracked build artifacts removed. Also fixed a stale `loadRoot` call in `cpp-agent/main.cpp` and the flaky wall-clock bound in `TraversalVisitTest.BitmapAllocationComparison`. ctest 9/9.
+
 ### 2026-11-07
 - HRM housekeeping: reconciled Dashboard with repo state. The 2026-10-23 docs audit (commit 61273b8) already applied the section-A doc fixes from `notes/discrepancies.md`; code-side findings B1–B8 remain open and are summarized in the Dashboard. Found that `.gitignore` ignored `cmake/` and `packaging/` even though `CMakeLists.txt` references `cmake/agentc.pc.in`; removed those two ignore entries so the files can be committed (not yet committed). Re-ran `edict_tests`: 210/210.
 

@@ -18,6 +18,9 @@ target_include_directories(tree_sitter_edict PUBLIC ${TREE_SITTER_INCLUDE_DIR})
 set_target_properties(tree_sitter_edict PROPERTIES
     OUTPUT_NAME "tree-sitter-edict"
     POSITION_INDEPENDENT_CODE ON
+    # Parser-only library with no dynamic dependencies: it has no room for an
+    # RPATH entry, so skip the global install RPATH.
+    INSTALL_RPATH ""
 )
 
 # Build the C++ bridge library

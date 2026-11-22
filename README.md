@@ -185,14 +185,26 @@ different root.
 ./build/edict/edict --session demo -e 'answer print'
 ```
 
-Start the curated AgentC launcher. With the default environment it enters the Edict-owned
-provider chat path:
+Start the curated AgentC launcher. By default it preloads the curated utilities and opens
+the raw Edict REPL; pass `--chat` (or set `EDICT_AUTO_CHAT=1`) to enter the Edict-owned
+provider chat path instead:
 
 ```bash
-./edict.sh
+./edict.sh          # Edict REPL
+./edict.sh --chat   # provider chat
 ```
 
-Use `EDICT_AUTO_CHAT=0` when you want raw curated Edict execution instead of chat mode.
+From the raw REPL (or any script) you can talk to the active model with `chat!`, which
+pops a prompt from the stack, sends it to the active provider, and pushes the response text:
+
+```edict
+[What is the capital of France?] chat! print
+```
+
+The first `chat!` lazily starts the default preset (`EDICT_DEFAULT_PRESET`, `local-qwen`);
+later calls reuse the same conversation. `provider llm.use! /` makes another provider
+(from `llm.init(...)`) the active one. A failed request makes `chat!` fail with nothing pushed; details are in `llm_chat_state.provider.last_error` (the runtime also logs them to stderr).
+
 `edict.sh` requires `build/extensions/libagentc_extensions.so` and
 `build/cpp-agent/libagent_runtime.so` (both part of the default build) and exits with
 `Missing ...` if they are absent.
@@ -528,7 +540,7 @@ listree/        Persistent tree/list/value substrate
 treesitter/     Tree-sitter grammar and bridge for AST parsing/diffing
 demo/           Demonstrations and shell smoke tests
 tests/          Repository-level tests
-pi_integration/ pi package (extension + skill); install with `make pi_install`
+pi_integration/ secondary/legacy pi package (extension + skill); `make pi_install`
 packaging/      RPM spec (`agentc-devel`)
 cmake/          pkg-config template (`agentc.pc`)
 LocalContext/   Project memory, design notes, goals, and current status
@@ -546,7 +558,7 @@ line-protocol commands include `exit` and `reset-session`), and the cartographer
 ```text
 EDICT_SESSION_BASE              session image root (default /tmp/session)
 EDICT_DEFAULT_PRESET            edict.sh default provider preset (local-qwen)
-EDICT_AUTO_CHAT                 edict.sh chat mode; 0 disables
+EDICT_AUTO_CHAT                 edict.sh chat mode; 1 enables (same as --chat), default 0
 EDICT_TRACE                     Edict compiler/VM trace
 AGENTC_EDICT_TRACE_STARTUP      non-empty and not "0": startup trace on stderr
 AGENTC_TCC_WORKER_EXEC          override the TinyCC worker executable path

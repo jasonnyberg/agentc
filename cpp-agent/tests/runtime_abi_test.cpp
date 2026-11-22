@@ -65,3 +65,42 @@ TEST(AgentRuntimeAbiTest, StreamApiReturnsHandlesAndSynchronizes) {
     agentc_runtime_free_string(sync_res);
     agentc_runtime_destroy(runtime);
 }
+
+TEST(AgentRuntimeAbiTest, PolicyMaxRequestBytesRejectsOversizedRequests) {
+    agentc_runtime_t runtime = agentc_runtime_create_json(
+        R"({"default_provider":"google","default_model":"gemini-3.1-pro-preview","policy":{"max_request_bytes":32}})");
+    ASSERT_NE(runtime, nullptr);
+
+    char* response = agentc_runtime_request_json(
+        runtime, R"({"prompt":"this prompt is much longer than thirty-two bytes"})");
+    ASSERT_NE(response, nullptr);
+    json parsed = json::parse(response);
+    EXPECT_FALSE(parsed.value("ok", true));
+    EXPECT_EQ(parsed["error"].value("code", std::string()), "request_too_large");
+    agentc_runtime_free_string(response);
+
+    char* sid = agentc_runtime_stream_request_json(
+        runtime, R"({"prompt":"this prompt is much longer than thirty-two bytes","stream_test_text":"x"})");
+    ASSERT_NE(sid, nullptr);
+    EXPECT_STREQ(sid, "");
+    agentc_runtime_free_string(sid);
+    char* error_json = agentc_runtime_last_error_json(runtime);
+    ASSERT_NE(error_json, nullptr);
+    EXPECT_EQ(json::parse(error_json).value("code", std::string()), "request_too_large");
+    agentc_runtime_free_string(error_json);
+
+    agentc_runtime_destroy(runtime);
+}
+
+TEST(AgentRuntimeAbiTest, PolicyMaxRequestBytesAllowsRequestsWithinLimit) {
+    agentc_runtime_t runtime = agentc_runtime_create_json(
+        R"({"default_provider":"google","default_model":"gemini-3.1-pro-preview","policy":{"max_request_bytes":4096}})");
+    ASSERT_NE(runtime, nullptr);
+
+    // Within the cap, an invalid request is still reported as request_invalid.
+    char* response = agentc_runtime_request_json(runtime, R"({"foo":"bar"})");
+    ASSERT_NE(response, nullptr);
+    EXPECT_EQ(json::parse(response)["error"].value("code", std::string()), "request_invalid");
+    agentc_runtime_free_string(response);
+    agentc_runtime_destroy(runtime);
+}

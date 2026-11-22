@@ -53,14 +53,11 @@ The intended operator-facing configuration file is `agentc-config.json` at the p
     },
     "github-copilot": {
       "enabled": true,
-      "default_model": "gpt-4o",
-      "auth_json_path": "~/.pi/agent/auth.json"
+      "default_model": "gpt-4o"
     }
   },
   "policy": {
-    "allow_raw_response": false,
-    "max_request_bytes": 1048576,
-    "max_timeout_ms": 120000
+    "max_request_bytes": 1048576
   }
 }
 ```
@@ -74,20 +71,25 @@ The intended operator-facing configuration file is `agentc-config.json` at the p
 - `providers`
 
 ### Implementation status
-The current cpp-agent runtime reads only `default_provider`, `default_model`, and
-`providers.<p>.{enabled, default_model, base_url, api_key}`. The keys `defaults.*`,
-`policy.*`, `providers.<p>.api_key_env`, and `providers.<p>.auth_json_path` are
-reserved and NOT yet enforced. Credentials are resolved from fixed environment variables
-(`GEMINI_API_KEY`/`GOOGLE_API_KEY`, `OPENAI_API_KEY`,
-`COPILOT_GITHUB_TOKEN`/`GH_TOKEN`/`GITHUB_TOKEN`) and `~/.pi/agent/auth.json`.
-A literal provider-level `api_key` and a request-level `options.api_key` are honored.
+The cpp-agent runtime reads `default_provider`, `default_model`,
+`providers.<p>.{enabled, default_model, base_url, api_key, api_key_env}` and
+`policy.max_request_bytes`. A request larger than `policy.max_request_bytes`
+is rejected with error code `request_too_large` (the stream API returns an
+empty string and sets `last_error_json`). `api_key_env` names an environment
+variable that is read when no literal `api_key` is set. Credential
+resolution order: request `options.api_key`, provider `api_key`, provider
+`api_key_env`, then fixed environment variables (`GEMINI_API_KEY`/`GOOGLE_API_KEY`,
+`OPENAI_API_KEY`, `COPILOT_GITHUB_TOKEN`/`GH_TOKEN`/`GITHUB_TOKEN`) and
+`~/.pi/agent/auth.json`.
+There is no timeout, raw-response, or auth-file-path configuration: those keys
+(`defaults.*`, `policy.allow_raw_response`, `policy.max_timeout_ms`,
+`providers.<p>.auth_json_path`) were removed because nothing reads them.
 
 ### Config semantics
 - `default_provider`: fallback provider when request omits `provider`
 - `default_model`: fallback model when request omits `model`
-- `defaults`: runtime-wide request defaults
 - `providers`: provider-specific configuration blocks
-- `policy`: runtime-side safety limits for request execution
+- `policy`: runtime-side safety limits (currently `max_request_bytes`)
 
 ### Provider block semantics
 Each provider block may define:
@@ -97,7 +99,6 @@ Each provider block may define:
 - credential hints such as:
   - `api_key`
   - `api_key_env`
-  - `auth_json_path`
   - provider-specific refresh/config details
 - provider-specific optional settings
 

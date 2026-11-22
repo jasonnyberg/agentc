@@ -10,6 +10,10 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra")
 
 include(GNUInstallDirs)
 
+# Installed binaries/libraries locate sibling libraries relative to themselves,
+# so the package also works under a non-system prefix.
+set(CMAKE_INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN")
+
 # AGENTC_INSTALL: installable-platform mode. When ON, install() rules for the
 # public native libraries/headers (reflect, listree, cartographer, kanren,
 # agentc_treesitter, libedict) are registered so `cmake --install` / CPack RPM
@@ -110,17 +114,23 @@ if(AGENTC_INSTALL)
         ${CMAKE_CURRENT_BINARY_DIR}/agentc.pc
         @ONLY
     )
+    # The single user-facing entry point: `agentc` launches an edict kernel and
+    # augments it with the installed extension/runtime libraries and modules.
+    install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/edict.sh
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        RENAME agentc
+    )
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/agentc.pc
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
     )
 
     # --- CPack: prototype Fedora/RHEL RPM packaging ---
     # `cmake --build build --target package` (or `cpack` in the build dir)
-    # produces agentc-devel-<version>-1.<arch>.rpm containing the public
+    # produces agentc-<version>-1.<arch>.rpm containing the public
     # native platform surface (headers + shared libs + edict/TCC worker
     # helper binaries) so downstream apps can install it as a system
     # package instead of building against a source checkout.
-    set(CPACK_PACKAGE_NAME "agentc-devel")
+    set(CPACK_PACKAGE_NAME "agentc")
     set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
     set(CPACK_PACKAGE_VENDOR "AgentC/J3")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "AgentC/J3 native platform: Edict runtime, TCC worker sandbox, Cartographer FFI, Mini-Kanren, tree-sitter bridge")

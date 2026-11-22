@@ -34,6 +34,67 @@
 #define AGENTC_TCC_LIBRARY_ROOT ""
 #endif
 
+#ifndef AGENTC_INSTALL_LIBDIR
+#define AGENTC_INSTALL_LIBDIR "lib"
+#endif
+
+namespace {
+
+bool pathExists(const std::string& path) {
+    return !path.empty() && access(path.c_str(), F_OK) == 0;
+}
+
+std::string installPrefixFromExe() {
+    char buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) {
+        return "";
+    }
+    std::string exe(buf, static_cast<std::size_t>(n));
+    std::size_t slash = exe.rfind('/');
+    if (slash == std::string::npos || slash == 0) {
+        return "";
+    }
+    std::string bindir = exe.substr(0, slash);
+    slash = bindir.rfind('/');
+    return slash == std::string::npos ? "" : bindir.substr(0, slash);
+}
+
+// Resolution order: environment override, build-tree path compiled in,
+// then the installed layout relative to this executable (<prefix>/bin).
+std::string resolveApiIncludeDir() {
+    const char* env = std::getenv("AGENTC_TCC_API_INCLUDE_DIR");
+    if (env && *env) {
+        return env;
+    }
+    if (pathExists(std::string(AGENTC_TCC_API_INCLUDE_DIR) + "/agentc_tcc_api.h")) {
+        return AGENTC_TCC_API_INCLUDE_DIR;
+    }
+    std::string prefix = installPrefixFromExe();
+    std::string installed = prefix + "/include/agentc/edict";
+    return pathExists(installed + "/agentc_tcc_api.h") ? installed
+                                                        : std::string(AGENTC_TCC_API_INCLUDE_DIR);
+}
+
+std::string resolveLibraryRoot() {
+    const char* env = std::getenv("AGENTC_TCC_LIBRARY_ROOT");
+    if (env && *env) {
+        return env;
+    }
+    if (std::strlen(AGENTC_TCC_LIBRARY_ROOT) > 0 &&
+        pathExists(std::string(AGENTC_TCC_LIBRARY_ROOT) + "/libtcc1.a")) {
+        return AGENTC_TCC_LIBRARY_ROOT;
+    }
+    std::string prefix = installPrefixFromExe();
+    std::string installed = prefix + "/" AGENTC_INSTALL_LIBDIR "/agentc/tcc";
+    if (pathExists(installed + "/libtcc1.a")) {
+        return installed;
+    }
+    return AGENTC_TCC_LIBRARY_ROOT;
+}
+
+}  // namespace
+
 struct agentc_tcc_call {
     const std::vector<std::string>* args = nullptr;
     std::string resultText;
@@ -327,9 +388,10 @@ std::unique_ptr<TccModule> compileModule(const std::string& source,
     }
 
     tcc_set_error_func(module->state, &sink, &tccErrorCallback);
-    if (std::strlen(AGENTC_TCC_LIBRARY_ROOT) > 0) {
-        tcc_set_lib_path(module->state, AGENTC_TCC_LIBRARY_ROOT);
-        tcc_add_library_path(module->state, AGENTC_TCC_LIBRARY_ROOT);
+    const std::string libraryRoot = resolveLibraryRoot();
+    if (!libraryRoot.empty()) {
+        tcc_set_lib_path(module->state, libraryRoot.c_str());
+        tcc_add_library_path(module->state, libraryRoot.c_str());
     }
     if (tcc_set_output_type(module->state, TCC_OUTPUT_MEMORY) < 0) {
         closeLibraryHandles(localHandles);
@@ -340,10 +402,11 @@ std::unique_ptr<TccModule> compileModule(const std::string& source,
             : joinDiagnostics(module->diagnostics);
         return nullptr;
     }
-    if (tcc_add_include_path(module->state, AGENTC_TCC_API_INCLUDE_DIR) < 0) {
+    const std::string apiIncludeDir = resolveApiIncludeDir();
+    if (tcc_add_include_path(module->state, apiIncludeDir.c_str()) < 0) {
         closeLibraryHandles(localHandles);
         module->diagnostics.push_back(
-            std::string("Failed to add TCC include path: ") + AGENTC_TCC_API_INCLUDE_DIR);
+            std::string("Failed to add TCC include path: ") + apiIncludeDir);
         envelope.ok = false;
         envelope.status = "include_path_failed";
         envelope.error = joinDiagnostics(module->diagnostics);

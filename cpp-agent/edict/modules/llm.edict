@@ -179,3 +179,41 @@ llm_bootstrap_repo_root! @llm_bootstrap_override
 [@preset_name preset_name llm_init!] @llm.init
 [@bootstrap bootstrap llm_configure_bootstrap!] @llm.configure_bootstrap
 [llm_preset_catalog!] @llm.catalog
+
+# --- chat! : send a prompt to the active model ---------------------------------
+# chat!      ( prompt -- response_text )   sends top of stack to the active
+#                                          provider, pushes assistant text.
+# llm.use!   ( provider -- [ok] )          make `provider` the active model.
+# If no provider is active, chat! lazily initialises llm_default_preset.
+# A failed request makes chat! fail (nothing pushed); details are in
+# llm_chat_state.provider.last_error.
+# State lives in a dict because assignments to a bare global name inside a
+# function are local; field assignment mutates the shared object.
+{"provider": null, "ready": ""} @llm_chat_state
+[local-qwen] @llm_default_preset
+
+[
+    @__llm_use_provider
+    __llm_use_provider @llm_chat_state.provider
+    [true] @llm_chat_state.ready
+    [ok]
+] @llm_use
+
+[
+    llm_chat_state.ready test &
+        [ok]
+    |
+        / llm_default_preset llm_init! llm_use! /
+        [ok]
+] @llm_ensure_active
+
+[
+    @__chat_prompt
+    llm_ensure_active! /
+    llm_chat_state.provider < __chat_prompt request! > / &
+        llm_chat_state.provider.assistant_text
+    |
+        / llm_chat_state.provider.last_error.message fail
+] @chat
+
+[@__chat_provider __chat_provider llm_use!] @llm.use

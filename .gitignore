@@ -17,3 +17,13 @@ build-no-tcc
 **/schwab_tokens.local.json
 
 build-pkg
+
+# generated artifacts that used to be tracked (B6)
+/edict/edict_tests
+/listree/hardening_test
+/listree/repro_remove
+/treesitter/edict/libtree-sitter-edict.so
+/edict/CTestTestfile.cmake
+/edict/cmake_install.cmake
+*.orig
+*.rej

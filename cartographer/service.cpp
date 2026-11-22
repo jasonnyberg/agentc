@@ -205,7 +205,13 @@ static bool isUnsafeFunctionName(const std::string& functionName) {
            functionName == "unlink" ||
            functionName == "remove" ||
            functionName == "rename" ||
-           functionName == "kill";
+           functionName == "kill" ||
+           // agentc_stdlib privileged tool primitives: arbitrary file mutation
+           // and command execution. Raw imports require unsafe_extensions_allow;
+           // the curated agentc_file_write!/replace!/shell! wrappers scope it.
+           functionName == "agentc_ext_file_write_json_cstr" ||
+           functionName == "agentc_ext_file_replace_json_cstr" ||
+           functionName == "agentc_ext_shell_exec_json_cstr";
 }
 
 static bool isPureFunction(const std::string& functionName) {

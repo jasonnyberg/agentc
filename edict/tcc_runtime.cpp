@@ -143,7 +143,41 @@ std::string defaultWorkerExecutablePath() {
     if (fromEnv && *fromEnv) {
         return fromEnv;
     }
-    return AGENTC_TCC_WORKER_EXECUTABLE;
+    std::string compiled = AGENTC_TCC_WORKER_EXECUTABLE;
+    if (!compiled.empty() && access(compiled.c_str(), X_OK) == 0) {
+        return compiled;
+    }
+    // Installed layout: agentc_tcc_worker_exec lives next to the launching
+    // executable (<prefix>/bin), or in the sibling bin dir of libedict.
+    std::vector<std::string> dirs;
+    char exeBuf[4096];
+    ssize_t n = readlink("/proc/self/exe", exeBuf, sizeof(exeBuf) - 1);
+    if (n > 0) {
+        std::string exe(exeBuf, static_cast<std::size_t>(n));
+        std::size_t slash = exe.rfind('/');
+        if (slash != std::string::npos) {
+            dirs.push_back(exe.substr(0, slash));
+        }
+    }
+    Dl_info info;
+    if (dladdr(reinterpret_cast<void*>(&defaultWorkerExecutablePath), &info) && info.dli_fname) {
+        std::string lib(info.dli_fname);
+        std::size_t slash = lib.rfind('/');
+        if (slash != std::string::npos) {
+            std::string libdir = lib.substr(0, slash);
+            std::size_t up = libdir.rfind('/');
+            if (up != std::string::npos) {
+                dirs.push_back(libdir.substr(0, up) + "/bin");
+            }
+        }
+    }
+    for (const std::string& dir : dirs) {
+        std::string candidate = dir + "/agentc_tcc_worker_exec";
+        if (access(candidate.c_str(), X_OK) == 0) {
+            return candidate;
+        }
+    }
+    return compiled;
 }
 
 TccEnvelope unavailableEnvelope(const std::string& reason) {

@@ -5,6 +5,7 @@
 #include "../common/credentials.h"
 #include "ai_types.h"
 
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -150,6 +151,24 @@ bool provider_enabled(const json& provider_block) {
     return !provider_block.is_object() || provider_block.value("enabled", true);
 }
 
+// policy.max_request_bytes: hard cap on the raw request JSON size. Returns an
+// empty string when the request is within policy (or no cap is configured).
+std::string request_size_violation(const json& config, const std::string& request_json_text) {
+    if (!config.is_object() || !config.contains("policy") || !config["policy"].is_object()) {
+        return {};
+    }
+    const auto& policy = config["policy"];
+    if (!policy.contains("max_request_bytes") || !policy["max_request_bytes"].is_number_integer()) {
+        return {};
+    }
+    const long long limit = policy["max_request_bytes"].get<long long>();
+    if (limit > 0 && static_cast<long long>(request_json_text.size()) > limit) {
+        return "Request of " + std::to_string(request_json_text.size()) +
+               " bytes exceeds policy.max_request_bytes (" + std::to_string(limit) + ")";
+    }
+    return {};
+}
+
 } // namespace
 
 Runtime::Runtime()
@@ -190,6 +209,10 @@ void Runtime::configure_file(const std::string& config_path) {
 std::string Runtime::stream_request_json(const std::string& request_json_text) {
     clear_error();
     try {
+        if (const std::string violation = request_size_violation(config_, request_json_text); !violation.empty()) {
+            set_error("request_too_large", violation, false);
+            return "";
+        }
         json request = json::parse(request_json_text.empty() ? "{}" : request_json_text);
         if (!request.is_object()) {
             throw std::runtime_error("Runtime stream request must be a JSON object");
@@ -359,6 +382,9 @@ json Runtime::request_json(const std::string& request_json_text) {
     };
 
     try {
+        if (const std::string violation = request_size_violation(config_, request_json_text); !violation.empty()) {
+            return error_response("request_too_large", violation, false);
+        }
         json request = json::parse(request_json_text.empty() ? "{}" : request_json_text);
         if (!request.is_object()) {
             return error_response("request_invalid", "Runtime request must be a JSON object", false);
@@ -569,6 +595,16 @@ std::string Runtime::resolve_api_key(const std::string& provider, const json& re
     const auto providers = config_.value("providers", json::object());
     if (providers.contains(provider) && providers[provider].contains("api_key") && providers[provider]["api_key"].is_string()) {
         return providers[provider]["api_key"].get<std::string>();
+    }
+    if (providers.contains(provider) && providers[provider].contains("api_key_env") &&
+        providers[provider]["api_key_env"].is_string()) {
+        const std::string env_name = providers[provider]["api_key_env"].get<std::string>();
+        if (!env_name.empty()) {
+            const char* env_value = std::getenv(env_name.c_str());
+            if (env_value && *env_value) {
+                return env_value;
+            }
+        }
     }
 
     if (provider == "google") {

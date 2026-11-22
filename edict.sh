@@ -1,15 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-EDICT_PATH="${EDICT_PATH:-$SCRIPT_DIR}"
-EDICT_BUILD_DIR="${EDICT_BUILD_DIR:-$EDICT_PATH/build}"
-EDICT_BIN="${EDICT_BIN:-$EDICT_BUILD_DIR/edict/edict}"
-EDICT_MODULE_DIR="${EDICT_MODULE_DIR:-$EDICT_PATH/cpp-agent/edict/modules}"
-EDICT_EXT_LIB="${EDICT_EXT_LIB:-$EDICT_BUILD_DIR/extensions/libagentc_extensions.so}"
-EDICT_EXT_HDR="${EDICT_EXT_HDR:-$EDICT_PATH/extensions/agentc_stdlib.h}"
-EDICT_RUNTIME_LIB="${EDICT_RUNTIME_LIB:-$EDICT_BUILD_DIR/cpp-agent/libagent_runtime.so}"
-EDICT_RUNTIME_HDR="${EDICT_RUNTIME_HDR:-$EDICT_PATH/cpp-agent/include/agentc_runtime/agentc_runtime.h}"
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+
+# Layout detection: a source checkout (edict.sh next to CMakeLists.txt, with a
+# build/ tree) or an installed package (<prefix>/bin/agentc with libraries under
+# <prefix>/lib* and modules under <prefix>/share/agentc).
+if [[ -f "$SCRIPT_DIR/CMakeLists.txt" && -d "$SCRIPT_DIR/cpp-agent" ]]; then
+  EDICT_PATH="${EDICT_PATH:-$SCRIPT_DIR}"
+  EDICT_BUILD_DIR="${EDICT_BUILD_DIR:-$EDICT_PATH/build}"
+  EDICT_BIN="${EDICT_BIN:-$EDICT_BUILD_DIR/edict/edict}"
+  EDICT_MODULE_DIR="${EDICT_MODULE_DIR:-$EDICT_PATH/cpp-agent/edict/modules}"
+  EDICT_EXT_LIB="${EDICT_EXT_LIB:-$EDICT_BUILD_DIR/extensions/libagentc_extensions.so}"
+  EDICT_EXT_HDR="${EDICT_EXT_HDR:-$EDICT_PATH/extensions/agentc_stdlib.h}"
+  EDICT_RUNTIME_LIB="${EDICT_RUNTIME_LIB:-$EDICT_BUILD_DIR/cpp-agent/libagent_runtime.so}"
+  EDICT_RUNTIME_HDR="${EDICT_RUNTIME_HDR:-$EDICT_PATH/cpp-agent/include/agentc_runtime/agentc_runtime.h}"
+else
+  AGENTC_PREFIX="$(dirname "$SCRIPT_DIR")"
+  AGENTC_LIBDIR=""
+  for d in lib64 lib; do
+    if [[ -e "$AGENTC_PREFIX/$d/libagentc_extensions.so" ]]; then AGENTC_LIBDIR="$AGENTC_PREFIX/$d"; break; fi
+  done
+  AGENTC_LIBDIR="${AGENTC_LIBDIR:-$AGENTC_PREFIX/lib64}"
+  EDICT_PATH="${EDICT_PATH:-$AGENTC_PREFIX}"
+  EDICT_BUILD_DIR="${EDICT_BUILD_DIR:-$AGENTC_PREFIX}"
+  EDICT_BIN="${EDICT_BIN:-$SCRIPT_DIR/edict}"
+  EDICT_MODULE_DIR="${EDICT_MODULE_DIR:-$AGENTC_PREFIX/share/agentc/edict/modules}"
+  EDICT_EXT_LIB="${EDICT_EXT_LIB:-$AGENTC_LIBDIR/libagentc_extensions.so}"
+  EDICT_EXT_HDR="${EDICT_EXT_HDR:-$AGENTC_PREFIX/include/agentc/extensions/agentc_stdlib.h}"
+  EDICT_RUNTIME_LIB="${EDICT_RUNTIME_LIB:-$AGENTC_LIBDIR/libagent_runtime.so}"
+  EDICT_RUNTIME_HDR="${EDICT_RUNTIME_HDR:-$AGENTC_PREFIX/include/agentc/runtime/agentc_runtime.h}"
+  export AGENTC_TCC_WORKER_EXEC="${AGENTC_TCC_WORKER_EXEC:-$SCRIPT_DIR/agentc_tcc_worker_exec}"
+fi
 EDICT_CURATED_MODULE="${EDICT_CURATED_MODULE:-$EDICT_MODULE_DIR/agentc_curated.edict}"
 EDICT_AGENTC_MODULE="${EDICT_AGENTC_MODULE:-$EDICT_MODULE_DIR/agentc.edict}"
 EDICT_STATEFUL_MODULE="${EDICT_STATEFUL_MODULE:-$EDICT_MODULE_DIR/agentc_stateful_loop.edict}"
@@ -17,12 +40,13 @@ EDICT_PROVIDER_CONTRACTS_MODULE="${EDICT_PROVIDER_CONTRACTS_MODULE:-$EDICT_MODUL
 EDICT_AGENT_ROOT_MODULE="${EDICT_AGENT_ROOT_MODULE:-$EDICT_MODULE_DIR/agentc_agent_root.edict}"
 EDICT_LLM_MODULE="${EDICT_LLM_MODULE:-$EDICT_MODULE_DIR/llm.edict}"
 EDICT_DEFAULT_PRESET="${EDICT_DEFAULT_PRESET:-local-qwen}"
-EDICT_AUTO_CHAT="${EDICT_AUTO_CHAT:-1}"
+EDICT_AUTO_CHAT="${EDICT_AUTO_CHAT:-0}"
 
 usage() {
   cat <<'EOF'
-Usage:
+Usage (installed as `agentc`, or ./edict.sh in a source checkout):
   ./edict.sh                  # preload curated AgentC Edict utilities, then start REPL
+  ./edict.sh --chat          # same, then enter provider chat (EDICT_DEFAULT_PRESET)
   ./edict.sh -e CODE         # preload curated utilities, then execute raw Edict CODE
   ./edict.sh FILE            # preload curated utilities, then execute Edict FILE
   ./edict.sh -               # preload curated utilities, then execute Edict from stdin
@@ -37,7 +61,7 @@ Environment overrides:
   EDICT_RUNTIME_LIB          runtime shared library path
   EDICT_RUNTIME_HDR          runtime header path
   EDICT_DEFAULT_PRESET       default preset for no-arg chat launcher
-  EDICT_AUTO_CHAT            1 to auto-enter provider chat, 0 for raw curated REPL
+  EDICT_AUTO_CHAT            1 to auto-enter provider chat (same as --chat); default 0 = raw curated REPL
 EOF
 }
 
@@ -57,6 +81,7 @@ EDICT_PATH.extensions_library_path EDICT_PATH.extensions_header_path resolver.im
 EDICT_PATH.runtime_library_path EDICT_PATH.runtime_header_path resolver.import! @runtimeffi
 EDICT_PATH.modules.curated resolver.__native.read_text!!
 agentc_curated_init! /
+[$EDICT_DEFAULT_PRESET] @llm_default_preset
 EOF
 }
 
@@ -130,6 +155,10 @@ fi
 case "$1" in
   -h|--help)
     usage
+    ;;
+  --chat)
+    EDICT_AUTO_CHAT=1
+    run_repl
     ;;
   -e)
     shift
