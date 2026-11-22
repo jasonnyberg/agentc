@@ -8,6 +8,7 @@ QChat
 HRM
 j2
 build-no-tcc
+build-release
 
 # Local market-data OAuth config/tokens. These files may contain client
 # secrets, access tokens, and refresh tokens; keep them out of git.
