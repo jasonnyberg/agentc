@@ -292,6 +292,11 @@ Define canonical additive schemas for at least:
 - **Verification**: TDD red compile failure observed for missing façade header. Default `~/brokerage-provider` CTest 13/13 passed with six live tests skipped; credential-enabled native TradeStation live tests passed 2/2. OAuth refresh succeeded, live AMD REST normalization returned 916 contracts with a positive underlying price, and both underlying/option streams reached connected/subscribed and produced deltas before clean stop. Façade tests passed 5/5; AgentC/TCC bridge tests passed 3/3; no-DeltaGUI build passed 8/8 with optional targets disabled.
 - **Remaining**: build the ANSI top-style terminal application over this native façade, integrate the provider event path with MarketHub as the shared cache/history bus, add user-facing Edict subscription/configuration words, and migrate consumers toward that service.
 
+### 2026-11-23 — hub-session architecture review / proposal
+- Existing G096/G102 session directories, G106 publication registry, G107 static mounts and G110 coordination/mailbox substrate provide much of the intended foundation. Imported Root1 wrappers remain process-local; independent applications still need a shared directory/attachment/membership contract.
+- Recorded [Directory-Backed Hub Sessions and Application Membership](../../WorkProducts/WP_DirectoryBackedHubSessionsProposal.md), including a concrete generic multi-process first slice before brokerage integration. Root0 remains the static-image builder; the live hub maps to Root1.
+- Current downstream source is `~/DeltaGUI/backend_cpp/brokerage_provider`; historical extraction/verification entries above retain their original paths. No G117 acceptance criterion was newly checked, and no runtime implementation or live broker test was performed in this proposal pass.
+
 ## Deferral Note
 
 *(Superseded 2026-07-07: implementation began and Phases 0–3 are complete and verified. Retained for history.)* The core TinyCC substrate now exists, and G117 is technically unblocked. Keep implementation deferred until the user wants to start the AgentC market-data hub work. The first concrete slice should be Phase 0 inventory/schema design followed by the smallest safe Phase 1 C ABI façade probe. This remains an application/integration goal rather than part of the core TCC runtime mechanism.

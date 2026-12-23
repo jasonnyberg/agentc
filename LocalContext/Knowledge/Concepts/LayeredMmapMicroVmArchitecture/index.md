@@ -435,6 +435,10 @@ Superseded sequencing: do not postpone eventfd/epoll until after Root1 slab adve
 - Pair with 🔗[G096 — Authoritative mmap Session Resume](../../Goals/G096-AuthoritativeMmapSessionResume/index.md) when discussing arena-layer persistence and remapping.
 - Context window impact: Medium.
 
+## Proposed integration follow-up — 2026-11-23
+
+[Directory-Backed Hub Sessions and Application Membership](../../WorkProducts/WP_DirectoryBackedHubSessionsProposal.md) proposes the missing independently attachable hub-directory lifecycle over the existing Root1/session/publication substrate. A committed catalog identifies applications, live incarnations, layers and mapping grants; explicit coordination mappings carry transient shared signalling. This is not a new implementation claim or a rename of the Root0 static-image builder.
+
 ## Related Items
 
 - 🔗[Dashboard](../../../Dashboard.md)
