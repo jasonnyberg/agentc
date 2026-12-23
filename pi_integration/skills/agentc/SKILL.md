@@ -5,7 +5,7 @@ description: Provides high-performance, persistent logical and transactional cog
 # Skill: AgentC Cognitive Substrate
 
 ## Description
-Provides high-performance, persistent logical and transactional cognitive state management using the AgentC Edict VM over a Unix Domain Socket interface.
+Provides high-performance, persistent logical and transactional cognitive state management using the AgentC Edict VM over named pipes by default (`edict --ipc IN OUT`, directory from `AGENTC_PIPE_DIR`, default `/tmp`). Set `AGENTC_USE_SOCKET=true` to use a Unix domain socket instead (`edict --socket PATH`; the socket server serves one client and then exits).
 
 ## Available Tools
 - `agentc_eval`: Executes raw Edict bytecode in the persistent VM session. Use this for general stack manipulation, math, and defining Edict functions.
@@ -33,4 +33,4 @@ Example Query Spec:
 ```
 
 ## Error Handling
-If you encounter `Stale schema` errors or `Failed to map header`, ensure your file paths provided to the FFI tool are absolute and that the libraries have been correctly built.
+If you encounter `Failed to map header` errors, ensure your file paths provided to the FFI tool are absolute and that the libraries have been correctly built.

@@ -256,6 +256,40 @@ provider.assistant_text print
     EXPECT_EQ(lastNonEmptyLine(output), "ok") << output;
 }
 
+TEST(EdictLlmModuleTest, ChatWordSendsStackPromptToActiveModelAndPushesResponse) {
+    const auto base = std::filesystem::path(TEST_SOURCE_DIR) / "cpp-agent" / "edict" / "modules";
+    std::ostringstream script;
+    for (const char* name : {"agentc.edict", "agentc_stateful_loop.edict",
+                             "agentc_provider_contracts.edict", "llm.edict"}) {
+        script << readFile(base / name) << "\n";
+    }
+    // The first chat! lazily initialises the default preset; the second reuses
+    // that provider (conversation keeps both turns); llm.use! swaps providers.
+    script << bootstrapJsonForMockRuntime() << R"( llm.configure_bootstrap! /
+[What is the capital of France?] chat! print
+[and Italy?] chat! print
+llm_chat_state.provider.conversation.messages to_json! print
+llm.init([local-qwen]) llm.use! /
+[after swap] chat! print
+llm_chat_state.provider.conversation.messages to_json! print
+)";
+
+    const std::string output = runEdictScript(script.str());
+    const auto first = output.find("mock:What is the capital of France?");
+    const auto second = output.find("mock:and Italy?");
+    const auto swapped = output.find("mock:after swap");
+    ASSERT_NE(first, std::string::npos) << output;
+    ASSERT_NE(second, std::string::npos) << output;
+    ASSERT_NE(swapped, std::string::npos) << output;
+    EXPECT_LT(first, second);
+    EXPECT_LT(second, swapped);
+    // The history dumps: after turn 2 the first prompt is still present, after
+    // the swap it is not (checked on the text following the swap marker).
+    EXPECT_NE(output.find("\"content\":\"What is the capital of France?\""), std::string::npos) << output;
+    EXPECT_NE(output.find("\"content\":\"and Italy?\""), std::string::npos) << output;
+    EXPECT_EQ(output.find("\"content\":\"What is the capital of France?\"", swapped), std::string::npos) << output;
+}
+
 TEST(EdictLlmModuleTest, ProviderStreamStartAndSyncUsesRuntimeStreamApi) {
     const auto base = std::filesystem::path(TEST_SOURCE_DIR) / "cpp-agent" / "edict" / "modules";
     const std::string agentcModule = readFile(base / "agentc.edict");

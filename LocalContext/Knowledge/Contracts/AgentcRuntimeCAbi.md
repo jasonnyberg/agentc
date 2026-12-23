@@ -145,9 +145,29 @@ Dispatch one normalized request and return one normalized response envelope as J
 - These must still return a JSON envelope when possible, with `"ok": false` and structured `error` data.
 - `NULL` must be reserved for unrecoverable/native ABI failures only.
 
-**No streaming in v1**
-- The initial contract is request/response only.
-- Streaming may be added later as a separate ABI extension, not as a silent behavior change.
+**Streaming**
+- `agentc_runtime_request_json` remains request/response only.
+- Streaming is a separate ABI extension: `agentc_runtime_stream_request_json` and `agentc_runtime_stream_sync_json` (see below).
+
+---
+
+### `char* agentc_runtime_stream_request_json(agentc_runtime_t runtime, const char* request_json)`
+Start a streaming request.
+
+**Returns**
+- allocated string containing the stream id, or `NULL` on null runtime/unrecoverable failure
+- caller must release it with `agentc_runtime_free_string(...)`
+
+---
+
+### `char* agentc_runtime_stream_sync_json(agentc_runtime_t runtime, const char* stream_id)`
+Drain tokens accumulated so far for a stream.
+
+**Returns**
+- allocated UTF-8 JSON envelope with `stream_id`, `tokens` (text produced since the last sync), `complete`, `ok`, and `error`
+- `ok` and `complete` are Edict-friendly lists: non-empty (`["ok"]`, `["complete"]`) means true, empty (`[]`) means false
+- `error` is `null` on success, otherwise `{code, message}` (`runtime_null`, `stream_error`); error envelopes also set `complete` to `["complete"]`
+- caller must release it with `agentc_runtime_free_string(...)`
 
 ---
 

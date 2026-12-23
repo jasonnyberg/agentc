@@ -78,12 +78,7 @@ static HostOptions parse_options(int argc, char** argv) {
 static json default_runtime_config(const HostOptions& options) {
     return json{
         {"default_provider", options.provider},
-        {"default_model", options.model},
-        {"defaults", {
-            {"timeout_ms", 30000},
-            {"include_raw", false},
-            {"response_mode", "text"}
-        }}
+        {"default_model", options.model}
     };
 }
 
@@ -134,7 +129,7 @@ int main(int argc, char** argv) {
         bool restored_root = false;
         if (session_store.exists()) {
             std::string error;
-            if (session_store.loadRoot(initial_root_value, &error)) {
+            if (session_store.loadRoot(initial_root_value, nullptr, nullptr, &error)) {
                 restored_root = true;
                 std::printf("Restored persisted agent root from %s/%s\n",
                             options.state_base.c_str(), options.session_name.c_str());

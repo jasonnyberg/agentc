@@ -138,21 +138,21 @@ void releaseValue(RuntimeContextImpl* ctx, agentc_value handle) {
 
 } // namespace
 
-struct agentc_runtime_ctx {
+struct agentc_logic_runtime_ctx {
     RuntimeContextImpl impl;
 };
 
 extern "C" {
 
-agentc_runtime_ctx* agentc_runtime_create(void) {
-    return new agentc_runtime_ctx();
+agentc_logic_runtime_ctx* agentc_logic_runtime_create(void) {
+    return new agentc_logic_runtime_ctx();
 }
 
-void agentc_runtime_destroy(agentc_runtime_ctx* ctx) {
+void agentc_logic_runtime_destroy(agentc_logic_runtime_ctx* ctx) {
     delete ctx;
 }
 
-agentc_value agentc_runtime_value_from_ltv(agentc_runtime_ctx* ctx, LTV value) {
+agentc_value agentc_logic_runtime_value_from_ltv(agentc_logic_runtime_ctx* ctx, LTV value) {
     if (!ctx) {
         return AGENTC_VALUE_NULL;
     }
@@ -162,7 +162,7 @@ agentc_value agentc_runtime_value_from_ltv(agentc_runtime_ctx* ctx, LTV value) {
     return storeValue(&ctx->impl, cptr);
 }
 
-LTV agentc_runtime_value_to_ltv(agentc_runtime_ctx* ctx, agentc_value value) {
+LTV agentc_logic_runtime_value_to_ltv(agentc_logic_runtime_ctx* ctx, agentc_value value) {
     if (!ctx) {
         return LTV_NULL;
     }
@@ -177,7 +177,7 @@ LTV agentc_runtime_value_to_ltv(agentc_runtime_ctx* ctx, agentc_value value) {
     return owned.release();
 }
 
-void agentc_runtime_value_retain(agentc_runtime_ctx* ctx, agentc_value value) {
+void agentc_logic_runtime_value_retain(agentc_logic_runtime_ctx* ctx, agentc_value value) {
     if (!ctx) {
         return;
     }
@@ -191,7 +191,7 @@ void agentc_runtime_value_retain(agentc_runtime_ctx* ctx, agentc_value value) {
     ++slot->refcount;
 }
 
-void agentc_runtime_value_release(agentc_runtime_ctx* ctx, agentc_value value) {
+void agentc_logic_runtime_value_release(agentc_logic_runtime_ctx* ctx, agentc_value value) {
     if (!ctx) {
         return;
     }
@@ -200,7 +200,7 @@ void agentc_runtime_value_release(agentc_runtime_ctx* ctx, agentc_value value) {
     releaseValue(&ctx->impl, value);
 }
 
-agentc_value agentc_runtime_copy_last_error(agentc_runtime_ctx* ctx) {
+agentc_value agentc_logic_runtime_copy_last_error(agentc_logic_runtime_ctx* ctx) {
     if (!ctx) {
         return AGENTC_VALUE_NULL;
     }
@@ -209,7 +209,7 @@ agentc_value agentc_runtime_copy_last_error(agentc_runtime_ctx* ctx) {
     return storeValue(&ctx->impl, errorValue);
 }
 
-agentc_value agentc_logic_eval(agentc_runtime_ctx* ctx, agentc_value spec) {
+agentc_value agentc_logic_eval(agentc_logic_runtime_ctx* ctx, agentc_value spec) {
     if (!ctx) {
         return AGENTC_VALUE_NULL;
     }

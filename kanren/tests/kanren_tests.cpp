@@ -310,22 +310,22 @@ TEST(KanrenTest, RuntimeAbiEvaluatesLogicSpecThroughOpaqueHandles) {
     })}));
     addNamedItem(spec, "results", makeList({createStringValue("q")}));
 
-    agentc_runtime_ctx* ctx = agentc_runtime_create();
+    agentc_logic_runtime_ctx* ctx = agentc_logic_runtime_create();
     ASSERT_NE(ctx, nullptr);
 
-    agentc_value specHandle = agentc_runtime_value_from_ltv(ctx, cptr_to_ltv(spec));
+    agentc_value specHandle = agentc_logic_runtime_value_from_ltv(ctx, cptr_to_ltv(spec));
     ASSERT_NE(specHandle, AGENTC_VALUE_NULL);
 
     agentc_value resultHandle = agentc_logic_eval(ctx, specHandle);
     if (resultHandle == AGENTC_VALUE_NULL) {
-        auto errorHandle = agentc_runtime_copy_last_error(ctx);
-        auto errorLtv = agentc_runtime_value_to_ltv(ctx, errorHandle);
+        auto errorHandle = agentc_logic_runtime_copy_last_error(ctx);
+        auto errorLtv = agentc_logic_runtime_value_to_ltv(ctx, errorHandle);
         auto error = ltv_adopt(errorLtv);
-        agentc_runtime_value_release(ctx, errorHandle);
+        agentc_logic_runtime_value_release(ctx, errorHandle);
         FAIL() << asText(error);
     }
 
-    LTV resultLtv = agentc_runtime_value_to_ltv(ctx, resultHandle);
+    LTV resultLtv = agentc_logic_runtime_value_to_ltv(ctx, resultHandle);
     ASSERT_NE(resultLtv, LTV_NULL);
     auto result = ltv_adopt(resultLtv);
 
@@ -341,7 +341,7 @@ TEST(KanrenTest, RuntimeAbiEvaluatesLogicSpecThroughOpaqueHandles) {
     EXPECT_EQ(values[0], "tea");
     EXPECT_EQ(values[1], "cake");
 
-    agentc_runtime_value_release(ctx, resultHandle);
-    agentc_runtime_value_release(ctx, specHandle);
-    agentc_runtime_destroy(ctx);
+    agentc_logic_runtime_value_release(ctx, resultHandle);
+    agentc_logic_runtime_value_release(ctx, specHandle);
+    agentc_logic_runtime_destroy(ctx);
 }

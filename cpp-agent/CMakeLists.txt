@@ -4,10 +4,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
 
-FetchContent_Declare(asio URL https://github.com/chriskohlhoff/asio/archive/refs/tags/asio-1-30-2.tar.gz)
+FetchContent_Declare(asio URL https://github.com/chriskohlhoff/asio/archive/refs/tags/asio-1-30-2.tar.gz
+  URL_HASH SHA256=755bd7f85a4b269c67ae0ea254907c078d408cce8e1a352ad2ed664d233780e8)
 FetchContent_MakeAvailable(asio)
 
-FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp DOWNLOAD_NO_EXTRACT TRUE)
+FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp
+  URL_HASH SHA256=9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6
+  DOWNLOAD_NO_EXTRACT TRUE)
 FetchContent_MakeAvailable(nlohmann_json)
 file(COPY ${nlohmann_json_SOURCE_DIR}/json.hpp DESTINATION ${nlohmann_json_SOURCE_DIR}/nlohmann/)
 
@@ -40,6 +43,25 @@ target_include_directories(agent_runtime
 
 target_link_libraries(agent_runtime PRIVATE CURL::libcurl)
 target_compile_options(agent_runtime PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+if(AGENTC_INSTALL)
+    include(GNUInstallDirs)
+    # The runtime shared library, its C header, and the Edict agent modules are
+    # what the installed `agentc` launcher imports into a kernel. The cpp-agent
+    # daemon and tests are intentionally not installed.
+    install(TARGETS agent_runtime
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    install(FILES include/agentc_runtime/agentc_runtime.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/agentc/runtime
+    )
+    install(DIRECTORY edict/modules/
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/agentc/edict/modules
+        FILES_MATCHING PATTERN "*.edict"
+    )
+endif()
 
 add_executable(cpp-agent
     main.cpp

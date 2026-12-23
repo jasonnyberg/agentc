@@ -18,6 +18,9 @@ target_include_directories(tree_sitter_edict PUBLIC ${TREE_SITTER_INCLUDE_DIR})
 set_target_properties(tree_sitter_edict PROPERTIES
     OUTPUT_NAME "tree-sitter-edict"
     POSITION_INDEPENDENT_CODE ON
+    # Parser-only library with no dynamic dependencies: it has no room for an
+    # RPATH entry, so skip the global install RPATH.
+    INSTALL_RPATH ""
 )
 
 # Build the C++ bridge library
@@ -39,6 +42,19 @@ target_link_libraries(agentc_treesitter
     ${TREE_SITTER_LIB}
     dl
 )
+
+if(AGENTC_INSTALL)
+    include(GNUInstallDirs)
+    install(TARGETS agentc_treesitter tree_sitter_edict
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    install(FILES tree_sitter_bridge.h structural_diff.h knowledge_graph.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/agentc/treesitter
+    )
+endif()
+
 
 # Tests
 enable_testing()

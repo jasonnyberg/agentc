@@ -147,10 +147,12 @@ call native code, probe branches, delegate to workers, and decide what to keep.
 Prerequisites:
 
 - C++17 compiler
-- CMake 3.16+
+- CMake 3.16+ (required by `cpp-agent`; the other subdirectories declare 3.10)
 - `libffi-dev`
 - `libclang-dev`
 - `libcurl` development package
+- `libtree-sitter` development package (used by `treesitter/`)
+- Network access on first configure (CMake FetchContent downloads GoogleTest, asio, and nlohmann_json)
 - POSIX-like environment with pthreads
 - `libtcc` (optional; enables the generated-C `tcc` capsule — auto-detected, controlled by
   `AGENTC_ENABLE_TCC` / `AGENTC_TCC_ROOT`)
@@ -183,14 +185,34 @@ different root.
 ./build/edict/edict --session demo -e 'answer print'
 ```
 
-Start the curated AgentC launcher. With the default environment it enters the Edict-owned
-provider chat path:
+Start the curated AgentC launcher. By default it preloads the curated utilities and opens
+the raw Edict REPL; pass `--chat` (or set `EDICT_AUTO_CHAT=1`) to enter the Edict-owned
+provider chat path instead:
 
 ```bash
-./edict.sh
+./edict.sh          # Edict REPL
+./edict.sh --chat   # provider chat
 ```
 
-Use `EDICT_AUTO_CHAT=0` when you want raw curated Edict execution instead of chat mode.
+From the raw REPL (or any script) you can talk to the active model with `chat!`, which
+pops a prompt from the stack, sends it to the active provider, and pushes the response text:
+
+```edict
+[What is the capital of France?] chat! print
+```
+
+The first `chat!` lazily starts the default preset (`EDICT_DEFAULT_PRESET`, `local-qwen`);
+later calls reuse the same conversation. `provider llm.use! /` makes another provider
+(from `llm.init(...)`) the active one. A failed request makes `chat!` fail with nothing pushed; details are in `llm_chat_state.provider.last_error` (the runtime also logs them to stderr).
+
+`edict.sh` requires `build/extensions/libagentc_extensions.so` and
+`build/cpp-agent/libagent_runtime.so` (both part of the default build) and exits with
+`Missing ...` if they are absent.
+
+Notes on `edict` options: `-e` joins all following arguments with spaces into one program
+and lowers the debug level to WARNING. Session options (`--session`, `--session-base`, ...)
+are only recognised before the mode word. `--ipc IN OUT` serves a named-pipe REPL and
+`--socket PATH` serves a Unix socket (one client, then exits).
 
 ---
 
@@ -213,7 +235,7 @@ leaves scope, and discards the returned context/sentinel values.
 Provider-owned context can be managed from Edict. `context_inspect!` returns a summary;
 `context_reset!` clears conversation history while preserving the provider object and system
 prompt. Inside `provider.repl()`, the same behavior is available as `/context` and `/reset`
-slash commands.
+slash commands (`/inspect` and `/clear` are accepted as aliases).
 
 ```edict
 provider < context_inspect! > / @summary
@@ -305,7 +327,9 @@ provider.last_tool.content print
 
 ### 6. Cognitive skill scaffolds
 
-Investigation, code-review, and refactor-plan state machines with JSON-serializable state:
+Investigation, code-review, and refactor-plan state machines with JSON-serializable state
+(defined in `cpp-agent/edict/modules/cognitive.edict`; `edict.sh` does not load this module
+by default, so import it explicitly):
 
 ```edict
 "parser-regression" cognitive.investigation_new! @investigation
@@ -406,7 +430,7 @@ Maturity notes:
 - This is an alpha research system, not a stable packaged product.
 - Examples are intended to run from a built checkout.
 - Provider availability depends on credentials and local model/runtime configuration.
-- Full validation baseline (verified 2026-07-07): `edict_tests` 210/210, `reflect_tests` 55/55, `listree_tests` 83/83, `cartographer_tests` 52/52, `kanren_tests` 14/14, `treesitter_tests` 28/28, `markethub_tests` 12/12. `cpp_agent_tests` (56 tests) additionally requires a live local provider endpoint for its provider-loop suites.
+- Validation baseline (last verified 2026-07-07; counts not re-run since the market-data hub was extracted and may be stale — re-run `ctest`): `edict_tests` 210/210, `reflect_tests` 55/55, `listree_tests` 83/83, `cartographer_tests` 52/52, `kanren_tests` 14/14, `treesitter_tests` 28/28. `cpp_agent_tests` (56 tests) additionally requires a live local provider endpoint for its provider-loop suites.
 
 ---
 
@@ -479,7 +503,7 @@ The target architecture:
 - Root1 eventfd/epoll resource broker and micro-VM IPC design (G110).
 - Root1/worker primitive FFI and Edict intern surface migration (G111).
 - TinyCC native interop track (G112–G116): build probe, fixed-ABI runtime service, Edict `tcc` surface, isolated micro-VM execution, symbol-cache/C-ABI bridge with allowlists.
-- Market-data hub consumer module `markethub/` with DeltaGUI façade bridge (G117, Phases 0–3).
+- Market-data hub consumer module with DeltaGUI façade bridge (G117, Phases 0–3); since extracted to the external `~/brokerage-provider` repository and no longer part of this tree.
 - TCC IPC and symbol-resolution deduplication (G118).
 
 ### Remaining
@@ -514,9 +538,37 @@ extensions/     File/shell/helper libraries importable from Edict
 core/           Slab allocator, cursor, and shared substrate primitives
 listree/        Persistent tree/list/value substrate
 treesitter/     Tree-sitter grammar and bridge for AST parsing/diffing
-markethub/      Market-data hub consumer module (one-way dependency on AgentC)
 demo/           Demonstrations and shell smoke tests
+tests/          Repository-level tests
+pi_integration/ secondary/legacy pi package (extension + skill); `make pi_install`
+packaging/      RPM spec (`agentc-devel`)
+cmake/          pkg-config template (`agentc.pc`)
 LocalContext/   Project memory, design notes, goals, and current status
+```
+
+---
+
+## Binaries and Environment Variables
+
+Binaries: `edict` (compiler/VM/REPL), `cpp-agent` (provider daemon, `cpp-agent --socket PATH`;
+line-protocol commands include `exit` and `reset-session`), and the cartographer CLIs.
+`agentc.pc` (pkg-config) and the `agentc-devel` RPM target are the packaging outputs.
+`edict.sh` and the pi tools use the libraries from the build tree.
+
+```text
+EDICT_SESSION_BASE              session image root (default /tmp/session)
+EDICT_DEFAULT_PRESET            edict.sh default provider preset (local-qwen)
+EDICT_AUTO_CHAT                 edict.sh chat mode; 1 enables (same as --chat), default 0
+EDICT_TRACE                     Edict compiler/VM trace
+AGENTC_EDICT_TRACE_STARTUP      non-empty and not "0": startup trace on stderr
+AGENTC_TCC_WORKER_EXEC          override the TinyCC worker executable path
+AGENTC_BUILD_DIR                build dir used to find treesitter/libtree-sitter-edict.so
+AGENTC_CONFIG                   cpp-agent config file (default ./agentc-config.json if present)
+AGENTC_STATE_BASE               cpp-agent state dir (default /tmp/agentc_session_state)
+AGENTC_SESSION                  cpp-agent session (default "default")
+AGENTC_PROVIDER, AGENTC_MODEL   cpp-agent provider/model (default google / gemini-3.1-pro-preview)
+AGENTC_SYSTEM_PROMPT            cpp-agent system prompt
+AGENTC_USE_SOCKET, AGENTC_PIPE_DIR   pi extension transport (named pipes in /tmp by default)
 ```
 
 ---

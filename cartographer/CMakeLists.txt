@@ -14,6 +14,21 @@ add_library(agentmath_poc SHARED tests/libagentmath_poc.c)
 add_library(agentthreads_poc SHARED tests/libagentthreads_poc.cpp)
 target_link_libraries(agentthreads_poc PRIVATE cartographer pthread)
 
+if(AGENTC_INSTALL)
+    include(GNUInstallDirs)
+    install(TARGETS cartographer
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/agentc/cartographer
+        FILES_MATCHING PATTERN "*.h"
+        PATTERN "tests" EXCLUDE
+    )
+endif()
+
+
 add_executable(cartographer_tests tests/mapper_tests.cpp tests/ffi_tests.cpp tests/poc_test.cpp tests/service_tests.cpp tests/tool_tests.cpp tests/ltv_api_tests.cpp)
 target_link_libraries(cartographer_tests PRIVATE cartographer reflect agentthreads_poc ${LIBCLANG_LIBRARY} ${LIBFFI_LIBRARIES} dl gtest gtest_main pthread)
 target_compile_definitions(cartographer_tests PRIVATE

@@ -215,8 +215,8 @@ TEST(TraversalVisitTest, BitmapAllocationComparison) {
     EXPECT_GT(bitmapNodesVisited, 200u);
 
     // The timing is a sanity indicator — we just confirm it's not pathological.
-    // On a modern system, 10 traversals of 200 nodes should complete in < 10ms.
-    EXPECT_LT(bitmapUs, 10000);
+    // 10 traversals of 200 nodes take ~1-10ms; allow 100ms so scheduler jitter cannot flake it.
+    EXPECT_LT(bitmapUs, 100000);
 
     // The bitmap state after traversal has per-slab entries, not per-node entries.
     // After clear(), it should be empty (slabs_ map cleared).

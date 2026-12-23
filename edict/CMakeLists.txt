@@ -5,7 +5,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include(FetchContent)
-FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp DOWNLOAD_NO_EXTRACT TRUE)
+FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp
+  URL_HASH SHA256=9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6
+  DOWNLOAD_NO_EXTRACT TRUE)
 FetchContent_MakeAvailable(nlohmann_json)
 file(COPY ${nlohmann_json_SOURCE_DIR}/json.hpp DESTINATION ${nlohmann_json_SOURCE_DIR}/nlohmann/)
 
@@ -111,6 +113,34 @@ target_link_libraries(edict libedict)
 add_executable(edict_worker_exec worker_exec_main.cpp)
 target_link_libraries(edict_worker_exec libedict)
 
+if(AGENTC_INSTALL)
+    include(GNUInstallDirs)
+    install(TARGETS libedict edict edict_worker_exec
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    install(FILES
+        agentc_root1_primitives.h
+        agentc_tcc_api.h
+        agentc_worker_primitives.h
+        block_accumulator.h
+        edict_compiler.h
+        edict_intern_service.h
+        edict_repl.h
+        edict_types.h
+        edict_vm.h
+        edict_worker_runtime.h
+        pipe_io.h
+        root1_await_scheduler.h
+        static_declaration_image.h
+        static_slot_table_image.h
+        tcc_runtime.h
+        tcc_shared.h
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/agentc/edict
+    )
+endif()
+
 if(AGENTC_HAVE_TCC)
     set(AGENTC_TCC_LIBRARY_ROOT "${AGENTC_TCC_ROOT}")
     add_executable(agentc_tcc_worker_exec tcc_worker_exec_main.cpp tcc_worker_native.cpp)
@@ -118,8 +148,32 @@ if(AGENTC_HAVE_TCC)
     target_compile_definitions(agentc_tcc_worker_exec PRIVATE
         AGENTC_TCC_API_INCLUDE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         AGENTC_TCC_LIBRARY_ROOT="${AGENTC_TCC_LIBRARY_ROOT}"
+        AGENTC_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}"
     )
     target_link_libraries(agentc_tcc_worker_exec PRIVATE libedict ${AGENTC_TCC_LIBRARY} ${CMAKE_DL_LIBS} m)
+
+    if(AGENTC_INSTALL)
+        install(TARGETS agentc_tcc_worker_exec
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        )
+        # TinyCC runtime support (libtcc1.a + its builtin headers) so the
+        # installed worker does not depend on a ~/tinycc checkout. The worker
+        # finds these at <prefix>/<libdir>/agentc/tcc.
+        if(EXISTS "${AGENTC_TCC_LIBRARY_ROOT}/libtcc1.a")
+            install(FILES "${AGENTC_TCC_LIBRARY_ROOT}/libtcc1.a"
+                DESTINATION ${CMAKE_INSTALL_LIBDIR}/agentc/tcc
+            )
+            if(EXISTS "${AGENTC_TCC_LIBRARY_ROOT}/include")
+                install(DIRECTORY "${AGENTC_TCC_LIBRARY_ROOT}/include"
+                    DESTINATION ${CMAKE_INSTALL_LIBDIR}/agentc/tcc
+                    FILES_MATCHING PATTERN "*.h"
+                )
+            endif()
+        else()
+            message(WARNING "libtcc1.a not found under AGENTC_TCC_LIBRARY_ROOT; installed TCC worker will rely on a system TinyCC lib path")
+        endif()
+    endif()
+
 
     add_library(agentc_tcc_test_adapter SHARED tests/tcc_test_adapter.cpp)
     set_target_properties(agentc_tcc_test_adapter PROPERTIES OUTPUT_NAME "agentc_tcc_test_adapter")

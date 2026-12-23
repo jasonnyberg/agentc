@@ -23,22 +23,22 @@
 extern "C" {
 #endif
 
-typedef struct agentc_runtime_ctx agentc_runtime_ctx;
+typedef struct agentc_logic_runtime_ctx agentc_logic_runtime_ctx;
 typedef uint64_t agentc_value;
 
 #define AGENTC_VALUE_NULL ((agentc_value)0)
 
-agentc_runtime_ctx* agentc_runtime_create(void);
-void agentc_runtime_destroy(agentc_runtime_ctx* ctx);
+agentc_logic_runtime_ctx* agentc_logic_runtime_create(void);
+void agentc_logic_runtime_destroy(agentc_logic_runtime_ctx* ctx);
 
-agentc_value agentc_runtime_value_from_ltv(agentc_runtime_ctx* ctx, LTV value);
-LTV agentc_runtime_value_to_ltv(agentc_runtime_ctx* ctx, agentc_value value);
+agentc_value agentc_logic_runtime_value_from_ltv(agentc_logic_runtime_ctx* ctx, LTV value);
+LTV agentc_logic_runtime_value_to_ltv(agentc_logic_runtime_ctx* ctx, agentc_value value);
 
-void agentc_runtime_value_retain(agentc_runtime_ctx* ctx, agentc_value value);
-void agentc_runtime_value_release(agentc_runtime_ctx* ctx, agentc_value value);
+void agentc_logic_runtime_value_retain(agentc_logic_runtime_ctx* ctx, agentc_value value);
+void agentc_logic_runtime_value_release(agentc_logic_runtime_ctx* ctx, agentc_value value);
 
-agentc_value agentc_runtime_copy_last_error(agentc_runtime_ctx* ctx);
-agentc_value agentc_logic_eval(agentc_runtime_ctx* ctx, agentc_value spec);
+agentc_value agentc_logic_runtime_copy_last_error(agentc_logic_runtime_ctx* ctx);
+agentc_value agentc_logic_eval(agentc_logic_runtime_ctx* ctx, agentc_value spec);
 LTV agentc_logic_eval_ltv(LTV spec);
 
 #ifdef __cplusplus

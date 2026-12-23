@@ -1,0 +1,341 @@
+# Documentation inventory and claims checklist (t_a6f97854)
+
+## A. Inventory
+
+Tier 1: user-facing/operational docs (claims extracted in section B)
+- [ ] README.md (529 lines)
+- [ ] extensions/README.md (19 lines)
+- [ ] pi_integration/skills/agentc/SKILL.md (36 lines)
+- [ ] treesitter/examples/demo.edict (52 lines)
+- [ ] pi_integration/examples/demo_socket_interaction.ts (20 lines)
+- [ ] pi_integration/examples/test_kanren_via_socket.ts (44 lines)
+- [ ] pi_integration/examples/test_sequential_interaction.ts (31 lines)
+- [ ] edict.sh (152 lines)
+- [ ] agentc.sh (200 lines)
+- [ ] agentc-config.json (39 lines)
+
+Tier 2: LocalContext/ project-memory docs (219 .md files); per-file list:
+- [ ] LocalContext/Dashboard.md (136)
+- [ ] LocalContext/Knowledge/Archive/ARCHIVE_INDEX.md (96)
+- [ ] LocalContext/Knowledge/Archive/Goals/G016-LmdbOptionalBuild/index.md (33)
+- [ ] LocalContext/Knowledge/Archive/Goals/G017-EdictScriptMode/index.md (38)
+- [ ] LocalContext/Knowledge/Archive/Goals/G018-FfiLtvPassthrough/index.md (350)
+- [ ] LocalContext/Knowledge/Archive/Goals/G019-SlabIdLtvUnification/index.md (99)
+- [ ] LocalContext/Knowledge/Archive/Goals/G020-EarlyTypeBinding/index.md (113)
+- [ ] LocalContext/Knowledge/Archive/Goals/G021-RemoveModuleName/index.md (105)
+- [ ] LocalContext/Knowledge/Archive/Goals/G040_LMDB_Persistent_Arena_Integration/index.md (248)
+- [ ] LocalContext/Knowledge/Archive/Goals/G041_Persistent_Slab_Image_Persistence/index.md (177)
+- [ ] LocalContext/Knowledge/Archive/Goals/G042_Persistent_VM_Root_State_And_Restore_Validation/index.md (80)
+- [ ] LocalContext/Knowledge/Archive/Goals/G043-LmdbPickling/index.md (22)
+- [ ] LocalContext/Knowledge/Archive/Goals/G044_JSON_Module_Cache/index.md (30)
+- [ ] LocalContext/Knowledge/Archive/Goals/G045-LanguageEnhancementReview/index.md (34)
+- [ ] LocalContext/Knowledge/Archive/Goals/G046-ContinuationBasedSpeculation/index.md (102)
+- [ ] LocalContext/Knowledge/Archive/Goals/G047-NativeRelationalSyntax/index.md (87)
+- [ ] LocalContext/Knowledge/Archive/Goals/G048-LibraryBackedLogicCapability/index.md (119)
+- [ ] LocalContext/Knowledge/Archive/Goals/G049-EdictVMMultithreading/index.md (122)
+- [ ] LocalContext/Knowledge/Archive/Goals/G050-ThreadSpawnJoinMixedRunStability/index.md (140)
+- [ ] LocalContext/Knowledge/Archive/Goals/G051-CursorVisitedReadOnlyBoundary/index.md (86)
+- [ ] LocalContext/Knowledge/Archive/Goals/G052-RuntimeBoundaryHardening/index.md (71)
+- [ ] LocalContext/Knowledge/Archive/Goals/G053-SharedRootFineGrainedMultithreading/index.md (81)
+- [ ] LocalContext/Knowledge/Archive/Goals/G054-SdlImportDemo/index.md (60)
+- [ ] LocalContext/Knowledge/Archive/Goals/G055-NativeSdlPoc/index.md (40)
+- [ ] LocalContext/Knowledge/Archive/Goals/G056-ExtensionsStdlib/index.md (44)
+- [ ] LocalContext/Knowledge/Archive/Goals/G057-PiAgentcIpcBridge/index.md (20)
+- [ ] LocalContext/Knowledge/Archive/Goals/G058-ReadOnlyListreeBranches/index.md (220)
+- [ ] LocalContext/Knowledge/Archive/Goals/G059-ListreeToJsonRoundTrip/index.md (24)
+- [ ] LocalContext/Knowledge/Archive/Goals/G060-PiFrontendIntegration/index.md (17)
+- [ ] LocalContext/Knowledge/Archive/Goals/G061-AgentCStabilityAndHardening/index.md (15)
+- [ ] LocalContext/Knowledge/Archive/Goals/G062-LogicEngineBootstrapping/index.md (12)
+- [ ] LocalContext/Knowledge/Archive/Goals/G063-NativeCppAgentCore/Phase4_ToolDispatch.md (36)
+- [ ] LocalContext/Knowledge/Archive/Goals/G063-NativeCppAgentCore/Phase5_ProviderIntegration.md (17)
+- [ ] LocalContext/Knowledge/Archive/Goals/G063-NativeCppAgentCore/index.md (555)
+- [ ] LocalContext/Knowledge/Archive/Goals/G066-SocketEnabledAgent/index.md (31)
+- [ ] LocalContext/Knowledge/Archive/Goals/G067-AtomicAgentcAgent/index.md (15)
+- [ ] LocalContext/Knowledge/Archive/Goals/G068-ClientAgentSplitEmbeddedVmPersistence/index.md (404)
+- [ ] LocalContext/Knowledge/Archive/Goals/G069-RemoveLMDBDependencies/index.md (79)
+- [ ] LocalContext/Knowledge/Archive/Goals/G070-InvertedLoopSurgicalCleanup/index.md (140)
+- [ ] LocalContext/Knowledge/Archive/Goals/G071-SessionScopedAllocatorImagePersistence/index.md (190)
+- [ ] LocalContext/Knowledge/Archive/Goals/G072-DirectSlabRestoreWithoutReimport/index.md (46)
+- [ ] LocalContext/Knowledge/Archive/Goals/G073-PureVMLifecycleHostThinning/index.md (16)
+- [ ] LocalContext/Knowledge/Archive/Goals/G074-RealtimeFFITokenStreaming/index.md (62)
+- [ ] LocalContext/Knowledge/Archive/Goals/G076-GeneralizedMultilineAccumulator/index.md (16)
+- [ ] LocalContext/Knowledge/Archive/Goals/G077-LocalLlmDemoRequestDiagnostics/index.md (23)
+- [ ] LocalContext/Knowledge/Archive/Goals/G078-EdictResidentAgentLoopConsolidation/index.md (90)
+- [ ] LocalContext/Knowledge/Archive/Goals/G079-EdictAgentLoopToolSupport/index.md (67)
+- [ ] LocalContext/Knowledge/Archive/Goals/G080-LlmReplContextManagement/index.md (52)
+- [ ] LocalContext/Knowledge/Archive/Goals/G081-OpenAICodexSubscriptionProvider/index.md (40)
+- [ ] LocalContext/Knowledge/Archive/Goals/G082-EdictPrefixSigilChainSemantics/index.md (49)
+- [ ] LocalContext/Knowledge/Archive/Goals/G083-EdictTailPrefixedDictionaryHistory/index.md (40)
+- [ ] LocalContext/Knowledge/Archive/Goals/G084-RemoveDeadDictionaryPayload/index.md (33)
+- [ ] LocalContext/Knowledge/Archive/Goals/G085-SplitEdictVmTranslationUnit/index.md (40)
+- [ ] LocalContext/Knowledge/Archive/Goals/G086-LiveGoogleLlmRegressionCoverage/index.md (32)
+- [ ] LocalContext/Knowledge/Archive/Goals/G087-PreferAdjacentEvalSigil/index.md (44)
+- [ ] LocalContext/Knowledge/Archive/Goals/G088-RefreshReadmeCurrentState/index.md (40)
+- [ ] LocalContext/Knowledge/Archive/Goals/G089-RemoveEdictPopKeyword/index.md (45)
+- [ ] LocalContext/Knowledge/Archive/Goals/G090-UserOrientedReadme/index.md (39)
+- [ ] LocalContext/Knowledge/Archive/Goals/G091-InternWorkerConcurrencyMvp/index.md (186)
+- [ ] LocalContext/Knowledge/Archive/Goals/G092-CartographerFfiReentrancyMetadata/index.md (99)
+- [ ] LocalContext/Knowledge/Archive/Goals/G093-ReferenceScopedReadOnlySharing/index.md (34)
+- [ ] LocalContext/Knowledge/Archive/Goals/G094-CuratedNativeCognitiveLibraries/index.md (90)
+- [ ] LocalContext/Knowledge/Archive/Goals/G095-EdictCognitiveSkillScaffolds/index.md (41)
+- [ ] LocalContext/Knowledge/Archive/Goals/G096-AuthoritativeMmapSessionResume/index.md (77)
+- [ ] LocalContext/Knowledge/Archive/Goals/G097-CompositeSpeculationLogicFfiDemo/index.md (35)
+- [ ] LocalContext/Knowledge/Archive/Goals/G098-ArchitecturalVisionWorkProduct/index.md (30)
+- [ ] LocalContext/Knowledge/Archive/Goals/G099-InternTaskQualityContracts/index.md (134)
+- [ ] LocalContext/Knowledge/Archive/Goals/G100-EdictIsolationContractHardening/index.md (67)
+- [ ] LocalContext/Knowledge/Archive/Goals/G101-EdictDirectToolEmissionPath/index.md (61)
+- [ ] LocalContext/Knowledge/Archive/Goals/G102-EdictSessionIdStartupFlag/index.md (48)
+- [ ] LocalContext/Knowledge/Archive/Goals/G103-BuildTimeStaticCoreDeclarationImageMvp/index.md (130)
+- [ ] LocalContext/Knowledge/Archive/Goals/G104-ImmutableCodeObjectActivationFrameSplit/index.md (49)
+- [ ] LocalContext/Knowledge/Archive/Goals/G105-ReadOnlyStaticSlabOwnershipModel/index.md (93)
+- [ ] LocalContext/Knowledge/Archive/Goals/G106-Root1SlabAdvertisementRegistry/index.md (93)
+- [ ] LocalContext/Knowledge/Archive/Goals/G107-ProcessIsolatedMicroVmInterns/index.md (59)
+- [ ] LocalContext/Knowledge/Archive/Goals/G108-CursorScopedTraversalVisitBitmaps/index.md (53)
+- [ ] LocalContext/Knowledge/Archive/Goals/G109-ListreeReadOnlyMutationSurfaceHardening/index.md (64)
+- [ ] LocalContext/Knowledge/Archive/Goals/G110-EventfdEpollMicroVmIpcDesign/index.md (377)
+- [ ] LocalContext/Knowledge/Archive/Goals/G111-Root1WorkerPrimitiveFfiEdictInternMigration/index.md (286)
+- [ ] LocalContext/Knowledge/Archive/WorkProducts/AgentCLanguageEnhancements-2026-03-22.md (369)
+- [ ] LocalContext/Knowledge/Archive/WorkProducts/ContinuationBasedSpeculationPlan-2026-03-22.md (232)
+- [ ] LocalContext/Knowledge/Archive/WorkProducts/EdictVMMultithreadingPlan-2026-03-23.md (272)
+- [ ] LocalContext/Knowledge/Archive/WorkProducts/LogicCapabilityMigrationPlan-2026-03-23.md (278)
+- [ ] LocalContext/Knowledge/Archive/WorkProducts/NativeRelationalSyntaxPlan-2026-03-22.md (386)
+- [ ] LocalContext/Knowledge/Concepts/LayeredMmapMicroVmArchitecture/index.md (461)
+- [ ] LocalContext/Knowledge/Concepts/UnifiedLiteralModel/index.md (40)
+- [ ] LocalContext/Knowledge/Concepts/index.md (13)
+- [ ] LocalContext/Knowledge/Contracts/AgentcEvalContract.md (35)
+- [ ] LocalContext/Knowledge/Contracts/AgentcRuntimeCAbi.md (263)
+- [ ] LocalContext/Knowledge/Contracts/AgentcRuntimeJsonContract.md (300)
+- [ ] LocalContext/Knowledge/Facts/J2_Archive/K010_J2_Overview.md (34)
+- [ ] LocalContext/Knowledge/Facts/J2_Archive/K011_J2_Listree.md (63)
+- [ ] LocalContext/Knowledge/Facts/J2_Archive/K012_J2_VM.md (45)
+- [ ] LocalContext/Knowledge/Facts/J2_Archive/K013_J2_Reflection.md (35)
+- [ ] LocalContext/Knowledge/Facts/J2_Archive/K014_J2_FFI_Implementation.md (39)
+- [ ] LocalContext/Knowledge/Facts/J2_Archive/index.md (22)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/F001_OpEval_TailCall_Fix.md (34)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K001_Container_CLL.md (58)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K002_Container_AATree.md (48)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K003_Container_Listree.md (61)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K004_Container_Cursor.md (62)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K020_J3_Overview.md (30)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K022_J3_VM.md (37)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K023_J3_Cartographer.md (119)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K024_J3_SlabAllocator.md (50)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K025_J3_Logic.md (52)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K026_J3_Evaluation_Model.md (40)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K027_J3_Term_Rewrite_Runtime.md (29)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K028_Edict_MiniKanren_Surface.md (150)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K029_Edict_Literal_Syntax_Path_Gotcha.md (33)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K029_Edict_Rewrite_Surface.md (138)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K030_J3_Arena_Persistence.md (67)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K030_Pi_Package_Integration.md (50)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K031_Edict_Provider_Object_Surface.md (98)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/K032_Edict_Intern_Worker_Surface.md (124)
+- [ ] LocalContext/Knowledge/Facts/J3_AgentC/index.md (35)
+- [ ] LocalContext/Knowledge/Facts/ListreeTraversalCycleDetection.md (7)
+- [ ] LocalContext/Knowledge/Facts/ListreeValueSerializationFormat.md (51)
+- [ ] LocalContext/Knowledge/Facts/ProjectFacts/index.md (7)
+- [ ] LocalContext/Knowledge/Facts/index.md (15)
+- [ ] LocalContext/Knowledge/Goals/G075-SpeculativeEdictArchitectures/index.md (19)
+- [ ] LocalContext/Knowledge/Goals/G112-TinyccBuildProbeNativeCompileSpike/index.md (48)
+- [ ] LocalContext/Knowledge/Goals/G113-AgentcTccFixedAbiRuntimeService/index.md (61)
+- [ ] LocalContext/Knowledge/Goals/G114-EdictTccSurfaceModuleWrappers/index.md (50)
+- [ ] LocalContext/Knowledge/Goals/G115-IsolatedTccMicroVmExecutionService/index.md (51)
+- [ ] LocalContext/Knowledge/Goals/G116-TccNativeSymbolCacheCAbiBridge/index.md (48)
+- [ ] LocalContext/Knowledge/Goals/G117-DeltaGuiBackendToolAdapterExploration/index.md (297)
+- [ ] LocalContext/Knowledge/Goals/G118-TccIpcAndSymbolResolutionDeduplication/index.md (240)
+- [ ] LocalContext/Knowledge/Procedures/AgentC_IPC_Bridge_Ops.md (19)
+- [ ] LocalContext/Knowledge/Procedures/AgentC_Socket_Ops.md (7)
+- [ ] LocalContext/Knowledge/Procedures/Debugging/P001_VM_Loop_Debugging.md (45)
+- [ ] LocalContext/Knowledge/Procedures/Debugging/index.md (6)
+- [ ] LocalContext/Knowledge/Procedures/index.md (11)
+- [ ] LocalContext/Knowledge/Prompts/SystemPrompt_AgentC.md (75)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/20/index.md (50)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/21/index.md (128)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/22/2140-2200/index.md (12)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/22/2320-2340/index.md (22)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/22/2335-2355/index.md (20)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/22/2340-2350/index.md (21)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/22/2345-2359/index.md (33)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/22/index.md (161)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/0005-0015/index.md (27)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/0035-0045/index.md (31)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/0100-0120/index.md (55)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1010-1030/index.md (50)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1020-1040/index.md (32)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1030-1045/index.md (40)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1055-1110/index.md (43)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1110-1125/index.md (34)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1230-1245/index.md (44)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1240-1255/index.md (34)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1315-1330/index.md (43)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1330-1345/index.md (38)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1410-1430/index.md (44)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1420-1435/index.md (42)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1615-1630/index.md (43)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1700-1715/index.md (37)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1750-1805/index.md (31)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1800-1815/index.md (25)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1805-1825/index.md (37)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/1835-1850/index.md (27)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/2045-2100/index.md (21)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/2209-2230/index.md (32)
+- [ ] LocalContext/Knowledge/Timeline/2026/03/23/index.md (276)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/03/1500-1630/index.md (32)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/03/1630-1700/index.md (17)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/03/1700-1720/index.md (16)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/03/1720-1750/index.md (18)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/03/1750-1810/index.md (18)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/03/index.md (21)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/04/0900-0930/index.md (22)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/04/0930-1000/index.md (16)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/04/1000-1030/index.md (16)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/04/1030-1045/index.md (18)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/04/1045-1100/index.md (16)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/04/index.md (21)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/05/1352-1352/index.md (31)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/05/1428-1428/index.md (33)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/05/1440-1440/index.md (30)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/05/1526-1526/index.md (32)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/05/1537-1537/index.md (31)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/05/index.md (21)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/09/1843-1843/index.md (31)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/09/index.md (5)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/19/index.md (31)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/25/index.md (9)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/26/index.md (4)
+- [ ] LocalContext/Knowledge/Timeline/2026/04/27/index.md (17)
+- [ ] LocalContext/Knowledge/WorkProducts/AgentLang.md (346)
+- [ ] LocalContext/Knowledge/WorkProducts/WP-AgentCArchitecturalVisionInternConcurrency-2026-06-21.md (344)
+- [ ] LocalContext/Knowledge/WorkProducts/WP-CodeObjectActivationBoundary-2026-05-25/index.md (62)
+- [ ] LocalContext/Knowledge/WorkProducts/WP-EdictResidentAgentLoopConsolidation-2026-05-10/index.md (176)
+- [ ] LocalContext/Knowledge/WorkProducts/WP-G074-RealtimeFFITokenStreaming-2026-05-11/index.md (196)
+- [ ] LocalContext/Knowledge/WorkProducts/WP-ListreeTraversalStateReadOnlySlabAudit-2026-05-14/index.md (197)
+- [ ] LocalContext/Knowledge/WorkProducts/WP-LlmsGuideToEdictVm-2026-05-10/index.md (571)
+- [ ] LocalContext/Knowledge/WorkProducts/WP-StaticDeclarationImageMountPlan-2026-05-19/index.md (184)
+- [ ] LocalContext/Knowledge/WorkProducts/WP-StaticSlabOwnershipAudit-2026-05-19/index.md (151)
+- [ ] LocalContext/Knowledge/WorkProducts/WP-StaticSlotTableImageBoundary-2026-05-19/index.md (298)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_AdaptiveVizArchitecture-2026-05-28.md (40)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_CppAgentRuntimeFileStructure.md (249)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_EdictNativeAgentModuleArchitecture.md (406)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_EmbeddedPersistentAgentArchitecture.md (144)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G070_OwnershipBoundaryMap_2026-05-01.md (136)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G093_ReferenceScopedReadOnlySharing.md (132)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G095_EdictCognitiveSkillScaffolds.md (84)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G096_AuthoritativeMmapSessionResume.md (56)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G097_CompositeSpeculationLogicFfiDemo.md (56)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G100_EdictIsolationContractHardening.md (99)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G101_DirectEdictToolEmissionPath.md (107)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G106_Root1SlabAdvertisementRegistry.md (83)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G107_ProcessIsolatedLaunchContract.md (253)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G112_TinyccNativeInteropPlan.md (240)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_G117_MarketDataHubPhase0Inventory.md (90)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_LMDB_SurfaceArea_Audit_2026-04-30.md (187)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_NativeCppAgentCore_Audit.md (28)
+- [ ] LocalContext/Knowledge/WorkProducts/WP_SessionImagePersistencePlan_2026-05-01.md (257)
+- [ ] LocalContext/Knowledge/WorkProducts/edict_language_reference.md (1654)
+- [ ] LocalContext/Timeline.md (270)
+
+## B. Verifiable claims (checklist). Format: [ ] <doc>:<line/section> — claim. "Verify by" hints in (...).
+
+### B.1 README.md (529 lines) — primary doc
+Build / prerequisites
+- [ ] README.md:149-157 — requires C++17, CMake >= 3.16, libffi-dev, libclang-dev, libcurl dev, pthreads; libtcc optional, auto-detected, controlled by AGENTC_ENABLE_TCC / AGENTC_TCC_ROOT (CMakeLists.txt, edict/CMakeLists.txt; cmake_minimum_required, C++ standard)
+- [ ] README.md:160-163 — `cmake -B build && cmake --build build -j2` builds the tree
+Binaries / paths / launcher
+- [ ] README.md:168 — `EDICT_AUTO_CHAT=0 ./edict.sh -e 'llm.catalog! to_json! print'` lists provider presets (llm.catalog! exists in cpp-agent/edict/modules/llm.edict)
+- [ ] README.md:174 — raw REPL binary at ./build/edict/edict
+- [ ] README.md:51,177-183 — `edict --session ID`, `--session-base`, env `EDICT_SESSION_BASE`; default image dir /tmp/session/<id>/; example `--session demo -e "'persisted @answer"` then `-e 'answer print'` prints persisted value (edict main arg parsing)
+- [ ] README.md:190-193 — `./edict.sh` default enters Edict provider chat; EDICT_AUTO_CHAT=0 gives raw curated execution (edict.sh:13-14, run_repl)
+- [ ] README.md:395,506 — Edict modules live in cpp-agent/edict/modules/
+Intro / feature claims
+- [ ] README.md:76-81 — tcc capsule: words tcc.allow_process_symbol!, tcc.allow_library_symbol!; C entry `agentc_tcc_entry`; isolated worker processes with timeouts/cancel/crash containment; independent of Cartographer/libffi
+- [ ] README.md:69-72 — Cartographer uses libclang/libffi, imported functions become Edict words
+- [ ] README.md:92 — scaffold state serializes with `to_json!`
+- [ ] README.md:97-99 — overlay dictionaries; `overlay.commit!`
+- [ ] README.md:56-58 — `speculate [...]` checkpoint = one integer watermark; also used by transactions and miniKanren
+- [ ] README.md:136 — Root1 eventfd/epoll broker; process-isolated workers
+Use patterns (examples; each should be executed and output compared)
+- [ ] README.md:204-208 — `llm.init([gemma-4-31b-it]) @provider`; `provider < [..] request! > / /`; `provider.assistant_text` (needs live key; check llm.edict preset names incl. gemma-4-31b-it, local-qwen)
+- [ ] README.md:213-222 — `context_inspect!`, `context_reset!`, `summary.messages`; REPL slash commands /context and /reset (README.md:215); Dashboard also claims /clear and /inspect
+- [ ] README.md:224 — env GEMINI_API_KEY or GOOGLE_API_KEY used for Google/Gemma
+- [ ] README.md:236-248 — speculate example prints `"candidate"` then `baseline`
+- [ ] README.md:256-272 — kanren example via `[./build/kanren/libkanren.so] [./cartographer/tests/kanren_runtime_ffi_poc.h] resolver.import! @logicffi`, `logicffi.agentc_logic_eval_ltv @logic`, output `["tea","cake"]` (files: build/kanren/libkanren.so, cartographer/tests/kanren_runtime_ffi_poc.h)
+- [ ] README.md:274-275 — interactive REPL compiles one line at a time; multi-line needs `edict -`, file, or -e
+- [ ] README.md:283-291 — `./build/cartographer/libagentmath_poc.so`, `./cartographer/tests/libagentmath_poc.h`, `'3 '4 math.add! print` -> 7
+- [ ] README.md:296-303 — tools.write_file!/tools.read_file!, provider.tools, provider.last_tool.content; preset `local-qwen`
+- [ ] README.md:310-315 — cognitive.investigation_new!, investigation_add_hypothesis!, investigation_add_evidence! (cognitive.edict module; module must be loaded — README does not say how)
+- [ ] README.md:324-339 — overlay example: freeze!, overlay.new!, overlay.set!, overlay.get!; expected output 0.2 / gpt-4 / 0.7
+- [ ] README.md:347-361 — tcc.compile!, tcc.run!, `res.result_i64`, helpers agentc_tcc_parse_i64 / agentc_tcc_arg_text / agentc_tcc_result_i64, type agentc_tcc_call; output 42
+- [ ] README.md:363-367 — agentc_tcc_* helpers always available; other symbols need allowlist; unauthorized fails at relocation; tcc.start_isolated!, tcc.status!, tcc.collect!, tcc.cancel!
+- [ ] README.md:372-377 — binary ./build/demo/demo_composite_speculation_logic_ffi; add(10,32)=42
+Current State (README.md:383-409)
+- [ ] :390 treesitter.load!/parse!/list!/diff!   - [ ] :391 kgraph.create!/add_node!/add_edge!/get_node!/query!/nodes!/edges!
+- [ ] :393 overlay.new!/set!/get!/has!/keys!/shadow_keys!/commit!   - [ ] :394 tcc.compile!/run!/symbols!/drop!, start_isolated!/status!/collect!/cancel!, allow_process_symbol!/allow_library_symbol!/clear_symbols!
+- [ ] :396 llm.init providers: local OpenAI-compatible, Google/Gemini/Gemma, OpenAI Codex
+- [ ] :399 intern_run!, intern_start!, intern_sync!, intern_cancel!   - [ ] :400 thread/fork/fork-exec worker backends
+- [ ] :401 Root1 eventfd/epoll broker with mailbox descriptors, `await!`
+- [ ] :402 demos demo_composite_speculation_logic_ffi, demo_overlay_dictionary, demo_cognitive_core_validation (demo/ dir, demo/CMakeLists.txt)
+- [ ] :409 test baselines: edict_tests 210, reflect_tests 55, listree_tests 83, cartographer_tests 52, kanren_tests 14, treesitter_tests 28, markethub_tests 12, cpp_agent_tests 56 (verified 2026-07-07). (run ctest/gtest; markethub_tests: Dashboard says markethub was extracted to ~/brokerage-provider on 2026-08-17 -> likely STALE)
+Intern section (README.md:428-454)
+- [ ] :429 worker.edict / intern.edict modules exist; task envelope fields task_id, program, input, context, optional imports
+- [ ] :440-442 intern_run! freezes context/imports, snapshots input, fresh EdictVM, private workspace, returns envelope
+- [ ] :443-445 G107/G099/G093 features
+Roadmap (README.md:460-500)
+- [ ] :465 G093 overlay "7 VM opcodes"   - [ ] :481 G112-G116 TinyCC   - [ ] :482 `markethub/` module in repo (G117) — see Repository Map
+- [ ] :483 G118 dedup   - [ ] :487 G075 deferred
+Repository Map (README.md:509-519) — each directory should exist
+- [ ] edict/ cpp-agent/ cartographer/ kanren/ extensions/ core/ listree/ treesitter/ demo/ LocalContext/ — (tracked dirs found: all present)
+- [ ] markethub/ — README.md:517 claims it exists; NOT among git-tracked top-level dirs (ls-files: cartographer cmake? core cpp-agent demo edict extensions kanren listree pi_integration tests treesitter ...). Flag for verification.
+- [ ] not mentioned in README but present: tests/, pi_integration/, packaging/, cmake/, build-pkg/, build-no-tcc/, Testing/
+More Documentation links (README.md:526-529) — verify each target path exists:
+- [ ] LocalContext/Dashboard.md  - [ ] LocalContext/Knowledge/WorkProducts/edict_language_reference.md  - [ ] LocalContext/Knowledge/WorkProducts/WP-LlmsGuideToEdictVm-2026-05-10/index.md  - [ ] LocalContext/Knowledge/WorkProducts/WP-AgentCArchitecturalVisionInternConcurrency-2026-06-21.md
+
+### B.2 extensions/README.md (19 lines)
+- [ ] :7 files extensions/agentc_stdlib.h and agentc_stdlib.cpp exist
+- [ ] :8-13 stdlib provides: memory alloc/free; LTV string -> owned C string; scalar packing into raw buffers; indexed field write/read; pointer slicing; typed binary packing/slicing/concat/scalar views (verify each function in agentc_stdlib.h)
+- [ ] :15-19 design rules (prefer ltv args) — qualitative
+- [ ] (cross-doc) Dashboard.md:32 says agentc_stdlib also exposes JSON-envelope file read/write/exact-replace and shell exec helpers — extensions/README.md does not list them (doc gap)
+
+### B.3 pi_integration/skills/agentc/SKILL.md (36 lines)
+- [ ] :2-3 skill name `agentc`
+- [ ] :11-13 tools agentc_eval, agentc_import_ffi, agentc_logic_query exist in pi_integration extension code
+- [ ] :8 interface is a Unix Domain Socket (contrast: LocalContext Contracts/AgentcEvalContract.md says named pipes `edict --ipc <in> <out>`; repo root has agentc_in.pipe/agentc_out.pipe) — possible inconsistency
+- [ ] :19-22 import params: library_path (libkanren.so), header_path (kanren_runtime_ffi_poc.h), module_alias `logicffi`, bindings {"agentc_logic_eval_ltv":"logic"}
+- [ ] :28-32 query example uses `["==","q","tea"]` (README uses `membero`); verify relation `==` supported
+- [ ] :36 errors `Stale schema`, `Failed to map header` exist in source
+
+### B.4 Launcher scripts (in-file docs)
+- [ ] edict.sh:22-46 usage: `./edict.sh`, `-e CODE`, `FILE`, `-`; env EDICT_PATH, EDICT_BUILD_DIR, EDICT_BIN, EDICT_MODULE_DIR, EDICT_EXT_LIB, EDICT_EXT_HDR, EDICT_RUNTIME_LIB, EDICT_RUNTIME_HDR, EDICT_DEFAULT_PRESET (default local-qwen), EDICT_AUTO_CHAT (default 1); defaults: ext lib build/extensions/libagentc_extensions.so, runtime lib build/cpp-agent/libagent_runtime.so, header cpp-agent/include/agentc_runtime/agentc_runtime.h; modules agentc_curated.edict, agentc.edict, agentc_stateful_loop.edict, agentc_provider_contracts.edict, agentc_agent_root.edict, llm.edict under cpp-agent/edict/modules/
+- [ ] agentc.sh — zsh functions edict, cartographer_dump, cartographer_parse, cartographer_schema_inspect, cartographer_resolve, cartographer_resolve_inspect, ... using $BUILD/cartographer/<tool> (referenced by language ref "Shell wrappers (agentc.sh)")
+- [ ] agentc-config.json — default_provider google, default_model gemini-3.1-pro-preview, defaults{timeout_ms 30000, response_mode text, include_raw false}, providers google/openai/github-copilot/local with api_key_env GEMINI_API_KEY / OPENAI_API_KEY, base_url values (compare with LocalContext/Knowledge/Contracts/AgentcRuntimeJsonContract.md section 1)
+
+### B.5 LocalContext/Dashboard.md (136 lines; last updated 2026-09-20)
+- [ ] :9,24,38 AGENTC_ENABLE_TCC + AGENTC_TCC_ROOT options; files edict/tcc_runtime.*, tcc_worker_exec_main.cpp, tcc_worker_native.cpp, edict_vm_tcc.cpp, tests/tcc_runtime_test.cpp, tcc_test_adapter.cpp, edict/pipe_io.h, edict/tcc_shared.h (BoundSymbol, resolveSymbolOrigin, closeLibraryHandles); binary agentc_tcc_worker_exec
+- [ ] :11,40 AGENTC_INSTALL option (default ON), cmake/agentc.pc.in, packaging/agentc-devel.spec, target `package` -> agentc-devel-0.1.0-1.<arch>.rpm; requires libtree-sitter >= 0.20 + libffi
+- [ ] :26 llm.init(name); `provider < repl! > / /`; REPL slash commands /reset /clear /context /inspect; provider-owned context_reset!/context_inspect!
+- [ ] :28 edict.sh defaults EDICT_AUTO_CHAT=1, EDICT_DEFAULT_PRESET=local-qwen
+- [ ] :29 openai-codex provider, default model gpt-5.3-codex, low reasoning effort, creds ~/.pi/agent/auth.json
+- [ ] :30 lookup modes lax!/strict!/strict_null!/strict_fail!; bare `/` discards; `pop` removed (README/lang-ref: only lax!, strict!, strict_fail! at lang-ref section 6)
+- [ ] :31 session ids `[A-Za-z0-9._-]+` excluding `.`/`..`
+- [ ] :32 agentc_file_read!, agentc_file_write!, agentc_file_replace!, agentc_shell!, agentc_tools, agentc_direct_action! (read_file whitelist)
+- [ ] :33 Runtime::stream_request_json, agentc_call_stream!, agentc_stream_sync!, StreamManager
+- [ ] :36 overlay: 7 VM opcodes   - [ ] :38 TccRuntimeTest.* 12/12, edict_tests 210/210, build-no-tcc builds with AGENTC_ENABLE_TCC=OFF
+- [ ] :39,48 G117 lives in ~/brokerage-provider (markethub extracted); contradicts README.md:482,517,409 (markethub_tests 12/12, markethub/ dir)
+- [ ] :123-136 session-compliance claims (historical)
+
+### B.6 LocalContext/Knowledge (index; full per-section claims by file)
+- [ ] Contracts/AgentcEvalContract.md — tool `agentc_eval` param `edict_code`; line protocol; output prefix `=> `, errors `Error: ...`; `edict --ipc <in> <out>` flag (§Tool Interface, §Communication Protocol); example `1 2 +!` -> `=> 3`
+- [ ] Contracts/AgentcRuntimeCAbi.md — C ABI header agentc_runtime.h; functions (§Function Semantics, lines 58-190): agentc_runtime_version, agentc_runtime_create_json, agentc_runtime_create_file, agentc_runtime_configure_json, agentc_runtime_configure_file, agentc_runtime_request_json, agentc_runtime_last_error_json, agentc_runtime_last_trace_json, agentc_runtime_destroy, agentc_runtime_free_string; error envelope (§207-243); (verify against cpp-agent/include/agentc_runtime/agentc_runtime.h)
+- [ ] Contracts/AgentcRuntimeJsonContract.md — config JSON (§1 lines 11-93: operator file, precedence, required fields, provider blocks), request JSON (§2 95-146), message roles (§3 148-168), response envelopes & finish_reason values (§4 170-255), tool call JSON (§5), raw payload policy (§6), selection/override (§7), versioning (§9) (verify against cpp-agent runtime source + agentc-config.json)
+- [ ] WorkProducts/edict_language_reference.md (1654 lines) — sections: §2 Running Edict (REPL 63, -e 78, named sessions 92, agentc.sh wrappers 108, comments 123); §3 stack; §4 literals; §5 dup/swap/`/`; §6 variables (@name, /name, /@name, -name tail lookup, dotted paths, lax!/strict!/strict_fail!); §7 `!`; §8 quoted blocks; §9 test/&/|/fail; §10 isolated calls; §11 scopes; §12 splice `^`; §13 dict literals; §14 speculation; further sections beyond line 700 (see `grep -n '^#'`): every example block with `# stack:`/result comments is a verifiable claim
+- [ ] WorkProducts/WP-LlmsGuideToEdictVm-2026-05-10/index.md (571), AgentLang.md (346), WP_EdictNativeAgentModuleArchitecture.md (406), WP_CppAgentRuntimeFileStructure.md (249: lists file layout of cpp-agent — verify files exist), WP_G107_ProcessIsolatedLaunchContract.md, WP_G112_TinyccNativeInteropPlan.md, others listed in section A
+- [ ] Facts/J3_AgentC/K028 (Edict miniKanren surface), K029 (rewrite surface), K031 (provider object surface), K032 (intern worker surface), K023 (Cartographer), K024 (slab allocator), K030_Pi_Package_Integration — each states builtin/word names and semantics (verify against edict/*.cpp opcodes and modules)
+- [ ] Procedures/AgentC_Socket_Ops.md, AgentC_IPC_Bridge_Ops.md — operational steps for socket/pipe bridge (verify against pi_integration/ and edict --ipc / socket flags)
+- [ ] Prompts/SystemPrompt_AgentC.md — system prompt claims about Edict syntax
+- [ ] Goals/*, Archive/Goals/* (G0xx-G118) and Timeline/* — historical; acceptance criteria and "verified N/N" test counts are claims about the past; low priority to verify
+
+## C. Not-yet-covered / caveats
+- Tier 2 files other than those in B.5/B.6 are inventoried (section A) but their individual claims are indexed only at file/section level, not exhaustively enumerated (219 files, ~21k lines; mostly historical goal/plan docs).
+- demo_runner.sh / demo_live_llm.sh / demo_local_llm.sh / test_raw.sh not claim-extracted (scripts without doc comments).
+- No claim has been executed/verified in this task; this is the extraction step. Verification is for the downstream task.
+- Suspect-stale items spotted during extraction: markethub/ (README vs Dashboard), SKILL.md socket vs pipe contract, README test counts, README lacking /clear and /inspect.
