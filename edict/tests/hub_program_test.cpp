@@ -84,6 +84,16 @@ TEST(HubProgramTest, DispatchUsesExactDeclaredKindsOnly) {
     EXPECT_EQ(program.turn({{"kind", "status"}}).at("payload"), "block");
 }
 
+TEST(HubProgramTest, ReaderRetainsSizeAndSliceAcrossRelease) {
+    HubProgram reader(demo("reader.edict"), {{"offset", "8192"}, {"length", "4"}});
+    auto action = reader.turn({{"kind", "publication"}, {"size", "8196"}, {"view", "9"}});
+    ASSERT_EQ(action, json({{"action", "slice"}, {"view", "9"}, {"offset", "8192"}, {"length", "4"}}));
+    action = reader.turn({{"kind", "slice"}, {"payload", "tail"}, {"view", "9"}});
+    ASSERT_EQ(action, json({{"action", "release"}, {"view", "9"}}));
+    action = reader.turn({{"kind", "released"}, {"view", "9"}});
+    EXPECT_EQ(action, json({{"action", "complete"}, {"payload", "8196:tail"}}));
+}
+
 TEST(HubProgramTest, DemoTopologyAndTwoCorrelatedExchanges) {
     HubProgram root(demo("root.edict"), json::object());
     const auto topology = root.topology();

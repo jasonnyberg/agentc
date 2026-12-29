@@ -1,11 +1,11 @@
 # Dashboard
 
 **Project**: AgentC / J3
-**Last Updated**: 2026-12-28
+**Last Updated**: 2026-12-29
 
 ## Current Focus
 
-**Active**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — phases 1–4 implemented (exec inbox, ownership, persistent services, root routing). Root-managed launch first; independent join and immutable payloads later. [Directory proposal](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md). The 2026-11 notes below are historical.
+**Active**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — phase 5a: sealed publication delivery to one explicitly authorized reader. Independent joins are deferred. [Directory proposal](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md). The 2026-11 notes below are historical.
 AgentC/J3 is an internal-alpha persistent cognition runtime. The Edict-resident control-plane track is complete: Edict owns provider/session/tool/context semantics through the curated launcher, provider objects, root/request construction, direct-action wrappers, intern-worker public words, cognitive capability libraries, cognitive skill scaffolds, and overlay dictionaries for reference-scoped ReadOnly sharing. C++ remains the native transport, persistence, credential, provider-adapter, Root1 broker, and lifecycle substrate.
 
 A complete additive TinyCC runtime substrate is now in place through G116, and the G118 code-quality consolidation pass is complete. AgentC exposes `AGENTC_ENABLE_TCC` plus `AGENTC_TCC_ROOT`, consumes a local `~/tinycc` PIC build, compiles and invokes fixed-ABI generated C through `agentc_tcc_worker_exec`, exposes an additive `tcc.*` surface in Edict, and supports isolated helper-exec success / compile-error / missing-entry / runtime-failure / timeout / cancellation / crash envelopes plus explicit symbol allowlisting. All IPC primitives, `BoundSymbol`, symbol-resolution, and opcode-dispatch boilerplate are now consolidated in `edict/pipe_io.h` and `edict/tcc_shared.h`. Cartographer + clang/libffi remain unchanged as the existing native import/reflection path. G117 (AgentC/DeltaGUI market-data hub) lives in standalone `~/brokerage-provider`; on 2026-09-20 its first Phase 4 live-provider slice landed: a market-data-only C ABI compiles DeltaGUI's actual TradeStation provider/stream/cache sources read-only, supports OAuth refresh, live REST option snapshots, live underlying/option streams, subscriptions/deltas, and is proven callable from isolated AgentC TCC workers. No functional market-data code returned to AgentC core and no DeltaGUI source was modified. Remaining G117 work is the terminal dashboard/application service, MarketHub publication integration, and user-facing Edict configuration/subscription words. G075 remains the long-arc speculative Edict architecture goal.
@@ -52,9 +52,9 @@ No active blockers. Core TinyCC substrate goals G112-G116 are complete; G118 cod
 
 **Project**: AgentC/J3 is an internal-alpha persistent cognition runtime. Edict is the authoritative agent control plane over a C++ persistence/transport/concurrency substrate.
 
-**Current State**: G119 phases 1–4 verified. Run `build/edict/edict --hub "$(mktemp -d)" demo/hub/root.edict`. Two independent services exchanged `ack:red:1|ack:blue:2` via the root. Hub tests 29/29; 10 process tests passed 20 repetitions, including mid-request replacement, shutdown during bootstrap and inherited SIGCHLD handling. Full `/usr/bin/ctest --test-dir build` 9/9 with local TinyCC enabled, install disabled. See `demo/hub/README.md`.
+**Current State**: G119 phase 5a verified. Run `build/edict/edict --hub "$(mktemp -d)" demo/hub/publication.edict`. Two processes map the same sealed backing; `published` and `mapped` agree on device/inode and the reader returns `262144:ABCDEFGH`. 44 hub and 34 Root1 tests passed, including burst backpressure and denial without a publication grant. Full `/usr/bin/ctest --test-dir build` 9/9 with local TinyCC enabled, install disabled. See `demo/hub/README.md`.
 
-**Next Action**: [G119 phase 5](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — test a producer and reader mapping the same immutable backing through Root1. Remote participants currently support inline messages only. Keep private snapshot resume, independent joins and sustained handler overload testing distinct from this proof.
+**Next Action**: [G119 phase 5b](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — prove replacement on one stable publication layer while a reader pins v1. Current grants are single-use, single-reader, with ephemeral memfd backing. Preserve retirement floors and test crash cleanup before broadening to fan-out.
 
 **Key Context**:
 - **Latest verification (2026-09-20)**: `~/brokerage-provider` default CTest 13/13 passed with six opt-in live tests skipped; credential-enabled native TradeStation tests passed 2/2. Live REST returned a normalized AMD snapshot with positive underlying price and 916 contracts; live underlying and option-chain transports both reached `connected/subscribed` and produced deltas before clean stop. `tradestation_facade_tests` passed 5/5; `tradestation_facade_bridge_test` passed 3/3, including isolated TCC invocation and an allowlist rejection for token refresh. A separate no-DeltaGUI configuration passed 8/8 with optional façades disabled. No account/balance/position/order operation exists in the façade.
@@ -127,6 +127,7 @@ None.
 See 🔗[Timeline.md](./Timeline.md) for project history.
 
 ## Session Compliance
+- [x] Recorded G119 phase 5a cross-exec proof, test coverage and remaining version/recovery boundaries.
 - [x] Recorded G119 phases 1–4 and validation in the goal, handoff and Timeline. The full suite passes with local TinyCC; no-TCC test helper issue recorded separately.
 - [x] Reviewed Dashboard and HRM bootstrap instructions
 - [x] Created/updated G084–G111 goal files

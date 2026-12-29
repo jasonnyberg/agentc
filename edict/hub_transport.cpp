@@ -49,9 +49,15 @@ void Channel::send(Json packet, const std::vector<int>& rights) const {
     root1::sendPacket(fd, packet.dump(), rights);
 }
 
-Json readPacket(int fd, Fd* mapping, Fd* bell) {
+namespace {
+Json receiveFrame(int fd, Fd* mapping, Fd* bell, Fd* grant) {
     std::vector<int> rights;
     const auto body = root1::receivePacket(fd, rights);
+    if (grant) grant->reset();
+    if (grant && rights.size() == 1) {
+        grant->reset(rights.front());
+        rights.clear();
+    }
     if (rights.size() != (mapping && bell ? 2u : 0u)) {
         for (int right : rights) close(right);
         throw std::runtime_error("unexpected hub descriptor count");
@@ -63,11 +69,18 @@ Json readPacket(int fd, Fd* mapping, Fd* bell) {
     auto packet = Json::parse(body);
     if (!packet.is_object() || packet.at("version") != 1 || !packet.at("kind").is_string())
         throw std::runtime_error("invalid hub frame");
+    const bool needsFd = packet.at("kind") == "stage" || packet.at("kind") == "view";
+    if (needsFd != (grant && grant->get() >= 0)) throw std::runtime_error("invalid publication grant");
     return packet;
 }
+} // namespace
 
-Json Channel::receive() const {
-    auto packet = readPacket(fd);
+Json readPacket(int fd, Fd* mapping, Fd* bell) {
+    return receiveFrame(fd, mapping, bell, nullptr);
+}
+
+Json Channel::receive(Fd* grant) const {
+    auto packet = receiveFrame(fd, nullptr, nullptr, grant);
     if (packet.at("epoch") != epoch || packet.at("incarnation") != incarnation)
         throw std::runtime_error("stale hub frame");
     return packet;
@@ -91,6 +104,13 @@ bool encodeMessage(root1::MailboxDescriptor& out, uint64_t sender, const std::st
 
 Json decodeMessage(const root1::MailboxDescriptor& in) {
     const auto bytes = root1::inlinePayload(in);
+    if (in.payloadKind == root1::MailboxPayloadKind::PublishedSlab) {
+        if (in.eventKind != root1::MailboxEventKind::Message || in.flags || in.inlineSize || !in.grantToken ||
+            !in.payloadHandle.layerId || !in.payloadHandle.generation || in.payloadHandle.offset ||
+            in.payloadHandle.slabId != 1 || in.grantToken != in.correlationId)
+            throw std::runtime_error("invalid publication descriptor");
+        return {{"kind", "publication"}};
+    }
     if (in.eventKind != root1::MailboxEventKind::Message || in.payloadKind != root1::MailboxPayloadKind::InlineBytes ||
         in.inlineSize != bytes.size() || bytes.size() < kHeader || in.flags > kReply)
         throw std::runtime_error("invalid hub descriptor");

@@ -1,0 +1,11 @@
+# Only this route permits publication. Normal send grants are separate.
+[{
+  "services":[
+    {"id":"producer","entry":"producer.edict","input":{"unit":"ABCDEFGH","repeat":"32768"}},
+    {"id":"reader","entry":"reader.edict","input":{"offset":"262136","length":"8"}}
+  ],
+  "routes":[{"from":"producer","to":"reader","op":"sample","publication":true}]
+}] from_json! @topology
+[ {"action":"start"} ] @on.ready
+[ {"action":"stop"} ] @on.complete
+[ {"action":"fail"} ] @on.exit

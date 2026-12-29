@@ -22,6 +22,30 @@ TEST(HubTransportTest, PreservesOriginAndBoundsInlinePayload) {
     EXPECT_THROW(decodeMessage(d), std::runtime_error);
 }
 
+TEST(HubTransportTest, PublicationRequiresAValidHandleAndOneRight) {
+    root1::MailboxDescriptor d;
+    d.eventKind = root1::MailboxEventKind::Message;
+    d.payloadKind = root1::MailboxPayloadKind::PublishedSlab;
+    d.payloadHandle = {4, 1, 0, 13};
+    d.grantToken = d.correlationId = 9;
+    EXPECT_EQ(decodeMessage(d).at("kind"), "publication");
+    ++d.grantToken;
+    EXPECT_THROW(decodeMessage(d), std::runtime_error);
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);
+    Fd a(pair[0]), b(pair[1]), right;
+    Channel receiver{a.get(), 2, 7}, sender{b.get(), 2, 7};
+    sender.send({{"kind", "view"}});
+    EXPECT_THROW(receiver.receive(&right), std::runtime_error);
+    sender.send({{"kind", "stage"}}, {a.get(), b.get()});
+    EXPECT_THROW(receiver.receive(&right), std::runtime_error);
+    sender.send({{"kind", "start"}}, {a.get()});
+    EXPECT_THROW(receiver.receive(&right), std::runtime_error);
+    sender.send({{"kind", "view"}}, {a.get()});
+    EXPECT_EQ(receiver.receive(&right).at("kind"), "view");
+    EXPECT_GE(right.get(), 0);
+}
+
 TEST(HubTransportTest, OldIncarnationAndEpochFailClosed) {
     int pair[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);

@@ -1,3 +1,6 @@
+### 2026-12-29
+- [G119](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) phase 5a: one explicitly authorized service published a sealed 262144-byte backing to a separate reader through Root1. Same device/inode, final slice `ABCDEFGH`, explicit release, clean exit. 34 Root1 and 44 hub tests passed; six publication cases including burst backpressure passed 20 repetitions; TCC-on CTest 9/9. Versioned replacement and restart floors remain for 5b.
+
 ### 2026-12-28
 - G119 final signal regression: reproduced inherited ignored SIGCHLD auto-reaping, reset dispositions before spawn. Hub 29/29; 10 process tests passed 20 repetitions; full TCC-on `/usr/bin/ctest` 9/9. Phases 1–4 verified. Phase 5 (mapped publication payloads) not started.
 - G119 review: fixed stop failure propagation, stop during replacement and blocked/closed trace pipes. Hub 28/28 and all nine process tests passed 20 repetitions. Full `/usr/bin/ctest` with local TinyCC enabled and packaging off passed 9/9; no-TCC configuration still has unrelated TCC skip-helper failures.

@@ -24,6 +24,8 @@ public:
     // Both return caller-owned CLOEXEC descriptors. The child must keep its
     // independently opened state lock alive for the entire writer lifetime.
     int createInbox(uint64_t incarnation);
+    // Returns a path relative to the pinned root FD for G106 verification.
+    std::string writePublicationManifest(uint32_t layer, const std::string& bytes);
     static int lockState(const std::string& path, const std::string& id);
 
 private:

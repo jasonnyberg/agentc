@@ -15,6 +15,8 @@
 
 #include "root1_resource_broker.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -22,6 +24,7 @@
 #include <new>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 #if defined(__linux__)
@@ -66,14 +69,6 @@ bool readTextFile(const std::string& path, std::string& out) {
     return file.good() || file.eof();
 }
 
-std::string jsonNumberField(std::string_view name, uint64_t value) {
-    return "\"" + std::string(name) + "\":" + std::to_string(value);
-}
-
-std::string jsonStringField(std::string_view name, std::string_view value) {
-    return "\"" + std::string(name) + "\":\"" + std::string(value) + "\"";
-}
-
 bool manifestContainsPublicationMetadata(const std::string& manifest,
                                          const PublicationDescriptor& publication,
                                          std::string* error) {
@@ -84,32 +79,65 @@ bool manifestContainsPublicationMetadata(const std::string& manifest,
         return false;
     };
 
-    if (manifest.find(jsonNumberField("layer_id", publication.layerId)) == std::string::npos) {
+    using Json = nlohmann::json;
+    using Event = Json::parse_event_t;
+    // The DOM normally keeps just the last value for a repeated key.
+    std::vector<std::unordered_set<std::string>> objectKeys;
+    bool duplicate = false;
+    const auto checkKeys = [&](int, Event event, Json& value) {
+        if (event == Event::object_start) {
+            objectKeys.emplace_back();
+        } else if (event == Event::object_end) {
+            objectKeys.pop_back();
+        } else if (event == Event::key && !objectKeys.back().insert(value.get<std::string>()).second) {
+            duplicate = true;
+        }
+        return true;
+    };
+    const auto metadata = Json::parse(manifest, checkKeys, false);
+    if (!metadata.is_object() || manifest.find('\0') != std::string::npos) {
+        return fail("publication manifest must be a valid JSON object");
+    }
+    if (duplicate) {
+        return fail("publication manifest contains duplicate keys");
+    }
+    const auto matchesUnsigned = [&](const char* name, uint64_t expected) {
+        const auto it = metadata.find(name);
+        return it != metadata.end() && it->is_number_unsigned() && it->get<uint64_t>() == expected;
+    };
+    const auto matchesString = [&](const char* name, const std::string& expected) {
+        const auto it = metadata.find(name);
+        return it != metadata.end() && it->is_string() && *it == expected;
+    };
+    if (!matchesString("schema", "agentc.root1.publication.v1")) {
+        return fail("publication manifest schema mismatch");
+    }
+    if (!matchesUnsigned("layer_id", publication.layerId)) {
         return fail("publication manifest layer mismatch");
     }
-    if (manifest.find(jsonNumberField("epoch", publication.epoch)) == std::string::npos) {
+    if (!matchesUnsigned("epoch", publication.epoch)) {
         return fail("publication manifest epoch mismatch");
     }
-    if (manifest.find(jsonStringField("permission", "read_only")) == std::string::npos) {
+    if (!matchesString("permission", "read_only")) {
         return fail("publication manifest permission mismatch");
     }
-    if (manifest.find("\"immutable\":true") == std::string::npos) {
+    const auto immutable = metadata.find("immutable");
+    if (immutable == metadata.end() || !immutable->is_boolean() || !immutable->get<bool>()) {
         return fail("publication manifest immutability mismatch");
     }
-    if (!publication.rootDescriptor.empty() &&
-        manifest.find(jsonStringField("root_descriptor", publication.rootDescriptor)) == std::string::npos) {
+    if (!matchesString("root_descriptor", publication.rootDescriptor)) {
         return fail("publication manifest root descriptor mismatch");
     }
-    if (manifest.find(jsonNumberField("root_layer_id", publication.layerId)) == std::string::npos) {
+    if (!matchesUnsigned("root_layer_id", publication.layerId)) {
         return fail("publication manifest root layer mismatch");
     }
-    if (manifest.find(jsonNumberField("root_slab_id", publication.rootHandle.slabId)) == std::string::npos) {
+    if (!matchesUnsigned("root_slab_id", publication.rootHandle.slabId)) {
         return fail("publication manifest root slab mismatch");
     }
-    if (manifest.find(jsonNumberField("root_offset", publication.rootHandle.offset)) == std::string::npos) {
+    if (!matchesUnsigned("root_offset", publication.rootHandle.offset)) {
         return fail("publication manifest root offset mismatch");
     }
-    if (manifest.find(jsonNumberField("root_generation", publication.rootHandle.generation)) == std::string::npos) {
+    if (!matchesUnsigned("root_generation", publication.rootHandle.generation)) {
         return fail("publication manifest root generation mismatch");
     }
     return true;
@@ -127,7 +155,7 @@ bool validatePublicationManifest(const PublicationDescriptor& publication, std::
     if (!readTextFile(publication.manifestPath, manifest)) {
         return fail("publication manifest cannot be opened");
     }
-    if (fnv1a64Hex(manifest) != publication.manifestHash) {
+    if (publicationHash(manifest) != publication.manifestHash) {
         return fail("publication manifest hash mismatch");
     }
     return manifestContainsPublicationMetadata(manifest, publication, error);
@@ -185,6 +213,10 @@ bool drainEventFd(int fd) {
 #endif
 
 } // namespace
+
+std::string publicationHash(std::string_view bytes) {
+    return fnv1a64Hex(bytes);
+}
 
 bool ResourceKey::operator==(const ResourceKey& other) const {
     return layerId == other.layerId &&
@@ -1255,9 +1287,24 @@ bool Root1ResourceBroker::pushDescriptorLocked(ParticipantId participant, const 
     if (participant & kRemoteBit) {
         auto remote = remoteInboxes_.find(participant);
         if (remote == remoteInboxes_.end() || descriptor.eventKind != MailboxEventKind::Message ||
-            descriptor.inlineSize > kMailboxInlineBytes ||
-            (descriptor.payloadKind != MailboxPayloadKind::InlineBytes &&
-             descriptor.payloadKind != MailboxPayloadKind::None)) {
+            descriptor.inlineSize > kMailboxInlineBytes) {
+            return false;
+        }
+        if (descriptor.payloadKind == MailboxPayloadKind::PublishedSlab) {
+            const auto& handle = descriptor.payloadHandle;
+            const auto publication = publications_.find(handle.layerId);
+            if (descriptor.inlineSize != 0 || publication == publications_.end() ||
+                publicationLeases_.count(handle.layerId) == 0) {
+                return false;
+            }
+            const auto& root = publication->second.rootHandle;
+            if (descriptor.grantToken != publication->second.epoch || handle.layerId != root.layerId ||
+                handle.slabId != root.slabId || handle.offset != root.offset ||
+                handle.generation != root.generation) {
+                return false;
+            }
+        } else if (descriptor.payloadKind != MailboxPayloadKind::InlineBytes &&
+                   descriptor.payloadKind != MailboxPayloadKind::None) {
             return false;
         }
         auto& inbox = remote->second;

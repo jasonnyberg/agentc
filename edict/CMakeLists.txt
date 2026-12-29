@@ -10,6 +10,7 @@ FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases
   DOWNLOAD_NO_EXTRACT TRUE)
 FetchContent_MakeAvailable(nlohmann_json)
 file(COPY ${nlohmann_json_SOURCE_DIR}/json.hpp DESTINATION ${nlohmann_json_SOURCE_DIR}/nlohmann/)
+target_include_directories(reflect PRIVATE ${nlohmann_json_SOURCE_DIR})
 
 # Add include directories
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -102,7 +103,8 @@ target_compile_definitions(libedict PRIVATE
 )
 
 # Private Linux hub support used by the raw CLI and its integration tests.
-add_library(edict_hub STATIC hub_directory.cpp hub_transport.cpp hub_program.cpp hub_child.cpp hub_runtime.cpp)
+add_library(edict_hub STATIC hub_directory.cpp hub_transport.cpp hub_program.cpp hub_child.cpp hub_runtime.cpp
+    hub_payload.cpp hub_publication.cpp)
 target_include_directories(edict_hub PUBLIC ${nlohmann_json_SOURCE_DIR})
 target_link_libraries(edict_hub PUBLIC libedict)
 
@@ -206,6 +208,8 @@ add_executable(edict_tests
     tests/hub_program_test.cpp
     tests/hub_process_test.cpp
     tests/hub_transport_test.cpp
+    tests/hub_payload_test.cpp
+    tests/hub_publication_test.cpp
     tests/intern_worker_test.cpp
     tests/root1_primitive_module_test.cpp
     tests/root1_await_scheduler_test.cpp

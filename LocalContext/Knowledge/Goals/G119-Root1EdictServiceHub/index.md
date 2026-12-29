@@ -1,6 +1,6 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phases 1–4 verified; phase 5 not started, 2026-12-28
+**Status**: ACTIVE — phase 5a single-reader transfer verified; phase 5b pending, 2026-12-29
 
 ## Objective
 
@@ -16,10 +16,19 @@ A root Edict program starts independent long-lived Edict programs and authorizes
 - [x] Phase 4: root script controls topology and lifecycle, requester and echo exchange two correlated pairs with retained state, undeclared routes fail, replacement fences stale traffic.
 - [x] Hardening: repeated failure/replacement, full remote inbox with another reader progressing, descriptor cleanup and blocked output checks.
 - [ ] Additional hardening: stress the whole Edict pump against a stalled handler (native inbox saturation is not a whole-service load test).
-- [ ] Later (phase 5): actual immutable publication acquisition and retained read-only views, not JSON copies.
+- [x] Phase 5a: explicit root grant, sealed producer backing, G106 advertisement, independent reader mapping, bounded slice and release.
+- [ ] Phase 5b: replacement and withdrawal while pinned, durable version floors, stale reacquisition and crash/expiry coverage.
 - [ ] Later (phases 6–7): grant recovery, independent attachment, measurements and extension examples.
 
 ## Progress
+
+### 2026-12-29
+
+- `build/edict/edict --hub "$(mktemp -d)" demo/hub/publication.edict`: producer and reader reported distinct PIDs, identical device/inode and 262144-byte extent. Reader closed the FD, sliced its retained read-only mapping, released it and completed with `262144:ABCDEFGH`. Both exited 0. A normal send route alone was denied. See `demo/hub/README.md`.
+- Root1 leases each fresh logical layer to a local custodian. Remote high-bit participant IDs stay out of resource words. G106 validates typed v1 manifests; ring carries handle, generation and version, no inline bytes. Producer fills a sized memfd, Root1 seals writes and verifies metadata, recipient receives a read-only FD. Digest checks scan bytes without forwarding a payload through the root VM. The catalog lists only unclaimed offers. Manifests are historical, not durable payloads.
+- Verification: 34 Root1 tests, 44 hub tests, 6 publication process/lifecycle cases repeated 20 times and full `/usr/bin/ctest --test-dir build -j4 --timeout 150` 9/9 (TinyCC on, install off). Native tests reject writable shared mappings, mismatched identities, stale/unauthorized acquisitions, duplicate manifest keys, invalid extents and out-of-bounds slices.
+- Reproduced a fifth queued publish terminating the producer while four staging grants were outstanding. `PublicationBurstResumesAfterStagingGrant` now proves the child pauses inbox consumption, handles control frames, resumes the pending fifth message without another doorbell and honors STOP at capacity.
+- Next proof: one stable layer, keep a v1 mapping readable while v2 becomes discoverable; reject stale acquisition and enforce version floors across retirement/restart. Current single-delivery pins survive producer detach but have no durable recovery. Distinguish this from native simulated detach/timeout tests; real mid-stage death, slow readers and service-level retry still need exercise.
 
 ### 2026-12-28
 

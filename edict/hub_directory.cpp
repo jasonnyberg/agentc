@@ -234,6 +234,18 @@ int HubDirectory::createInbox(uint64_t incarnation) {
     return inbox.release();
 }
 
+std::string HubDirectory::writePublicationManifest(uint32_t layer, const std::string& bytes) {
+    const auto epoch = std::to_string(epoch_);
+    const auto name = std::to_string(layer) + ".json";
+    auto publications = directoryAt(root_, "publications", true);
+    auto dir = directoryAt(publications.fd, epoch, true);
+    auto file = privateFile(dir.fd, name, O_CREAT | O_EXCL | O_WRONLY);
+    writeSynced(file.fd, bytes);
+    syncFd(dir.fd);
+    syncFd(publications.fd);
+    return "/proc/self/fd/" + std::to_string(root_) + "/publications/" + epoch + "/" + name;
+}
+
 int HubDirectory::lockState(const std::string& path, const std::string& id) {
     auto root = openRoot(path, false);
     auto app = application(root.fd, id, false);

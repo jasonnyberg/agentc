@@ -26,6 +26,7 @@
 #include <string_view>
 
 #if defined(__linux__)
+#include <sys/eventfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -704,6 +705,119 @@ TEST(Root1ResourceBrokerTest, PublicationRegistryValidatesManifestFileHashAndRoo
 
     auto valid = makePublication(layer, owner, 1);
     EXPECT_TRUE(broker.registerPublication(valid, &error)) << error;
+#endif
+}
+
+TEST(Root1ResourceBrokerTest, PublicationHashPreservesExactManifestBytes) {
+    const std::string bytes("abc\0def\n", 8);
+    EXPECT_EQ(agentc::root1::publicationHash(bytes), testFnv1a64Hex(bytes));
+}
+
+TEST(Root1ResourceBrokerTest, PublicationManifestRequiresUniqueTypedTopLevelMetadata) {
+#if !defined(__linux__)
+    GTEST_SKIP() << "Root1ResourceBroker prototype requires Linux eventfd/epoll";
+#else
+    Root1ResourceBroker broker;
+    const auto owner = broker.registerParticipant();
+    const auto layer = broker.leasePublicationLayer(owner, 100);
+    auto publication = makePublication(layer, owner, 1);
+    const auto valid = manifestJson(publication);
+    const auto replace = [&](const std::string& field, const std::string& replacement) {
+        return std::string(valid).replace(valid.find(field), field.size(), replacement);
+    };
+    std::string error;
+    const auto submit = [&](const std::string& manifest) {
+        writeTextFile(publication.manifestPath, manifest);
+        publication.manifestHash = testFnv1a64Hex(manifest);
+        return broker.registerPublication(publication, &error);
+    };
+    for (const auto& invalid : {
+             valid.substr(0, valid.size() - 1), valid + " garbage", valid + '\0' + "extra",
+             "[" + valid + "]", "{\"nested\":" + valid + "}",
+             replace("agentc.root1.publication.v1", "agentc.root1.publication.v2"),
+             replace(R"("schema")", R"("not_schema")"),
+             replace(R"("epoch":1)", R"("epoch":2,"ep\u006fch":1)"),
+             replace(R"("epoch":1)", R"("epoch":1,"extra":{"x":0,"x":1})"),
+             replace(R"("epoch":1)", R"("epoch":10)"),
+             replace(R"("epoch":1)", R"("epoch":1.0)"),
+             replace(R"("epoch":1)", R"("epoch":"1")"),
+             replace(R"("root_offset":11)", R"("root_offset":110)"),
+             replace(R"("root_offset":11)", R"("root_offset":4294967307)"),
+             replace(R"("root_slab_id":7)", R"("extra":{"root_slab_id":7})"),
+             replace("true", "1"), replace("true", R"("true")")}) {
+        SCOPED_TRACE(invalid);
+        ASSERT_FALSE(submit(invalid));
+        EXPECT_FALSE(error.empty());
+        EXPECT_FALSE(broker.lookupPublication(layer));
+    }
+    const auto extended = replace(R"("epoch":1)",
+                                  R"("epoch" : 1, "extra":[{"epoch":3},{"epoch":4}])");
+    EXPECT_TRUE(submit(extended)) << error;
+#endif
+}
+
+TEST(Root1ResourceBrokerTest, RemotePublicationMessagesRequireCurrentLeasedRootAndEpoch) {
+#if !defined(__linux__)
+    GTEST_SKIP() << "Root1ResourceBroker prototype requires Linux eventfd/epoll";
+#else
+    auto slab = CoordinationSlab::createAnonymousForTests();
+    Root1ResourceBroker broker;
+    const auto owner = broker.registerParticipant();
+    const auto reader = broker.registerRemoteParticipant(*slab);
+    auto* slot = slab->findParticipantSlot(reader);
+    ASSERT_NE(slot, nullptr);
+    EXPECT_EQ(broker.leasePublicationLayer(reader, 100), 0u);
+    const auto layer = broker.leasePublicationLayer(owner, 100);
+    auto publication = makePublication(layer, owner, 7);
+    MailboxDescriptor message;
+    message.eventKind = MailboxEventKind::Message;
+    message.payloadKind = MailboxPayloadKind::PublishedSlab;
+    message.payloadHandle = publication.rootHandle;
+    message.grantToken = publication.epoch;
+    EXPECT_FALSE(broker.sendMailboxDescriptor(reader, message)); // Leased, not registered.
+    std::string error;
+    ASSERT_TRUE(broker.registerPublication(publication, &error)) << error;
+
+    const auto reject = [&](auto change) {
+        auto invalid = message;
+        change(invalid);
+        EXPECT_FALSE(broker.sendMailboxDescriptor(reader, invalid));
+    };
+    reject([](auto& d) { ++d.payloadHandle.layerId; });
+    reject([](auto& d) { ++d.payloadHandle.slabId; });
+    reject([](auto& d) { ++d.payloadHandle.offset; });
+    reject([](auto& d) { ++d.payloadHandle.generation; });
+    reject([](auto& d) { ++d.grantToken; });
+    reject([](auto& d) { d.eventKind = MailboxEventKind::OwnershipGranted; });
+    reject([](auto& d) { d.inlineSize = 1; });
+    reject([](auto& d) { d.payloadKind = MailboxPayloadKind::BlobHandle; });
+
+    // Replacing the same root still invalidates the previous token.
+    ++publication.epoch;
+    const auto manifest = manifestJson(publication);
+    writeTextFile(publication.manifestPath, manifest);
+    publication.manifestHash = testFnv1a64Hex(manifest);
+    ASSERT_TRUE(broker.registerPublication(publication, &error)) << error;
+    EXPECT_FALSE(broker.sendMailboxDescriptor(reader, message));
+    EXPECT_TRUE(slot->mailbox.empty());
+    message.grantToken = publication.epoch;
+    ASSERT_TRUE(broker.sendMailboxDescriptor(reader, message));
+    eventfd_t count = 0;
+    ASSERT_EQ(eventfd_read(broker.participantEventFd(reader), &count), 0);
+    EXPECT_EQ(count, 1u);
+    MailboxDescriptor received;
+    ASSERT_TRUE(slot->mailbox.tryPop(received));
+    EXPECT_EQ(received.eventKind, MailboxEventKind::Message);
+    EXPECT_EQ(received.payloadKind, MailboxPayloadKind::PublishedSlab);
+    EXPECT_EQ(received.payloadHandle.layerId, layer);
+    EXPECT_EQ(received.payloadHandle.slabId, publication.rootHandle.slabId);
+    EXPECT_EQ(received.payloadHandle.offset, publication.rootHandle.offset);
+    EXPECT_EQ(received.payloadHandle.generation, publication.rootHandle.generation);
+    EXPECT_EQ(received.grantToken, publication.epoch);
+    ASSERT_TRUE(broker.retirePublication(layer, owner));
+    EXPECT_FALSE(broker.sendMailboxDescriptor(reader, message));
+    EXPECT_TRUE(slot->mailbox.empty());
+    broker.detachRemoteParticipant(reader);
 #endif
 }
 

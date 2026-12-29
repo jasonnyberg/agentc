@@ -1,0 +1,20 @@
+[ {"action":"none"} ] @on.start
+[
+    {"action":"slice"} @out
+    event.view @out.view
+    seed.offset @out.offset
+    seed.length @out.length
+    workspace < event.size /@size > /
+    out
+] @on.publication
+[
+    workspace < event.payload /@tail > /
+    {"action":"release"} @out event.view @out.view out
+] @on.slice
+[
+    {"action":"complete"} @out
+    workspace.size ":" concat! workspace.tail concat! @out.payload
+    out
+] @on.released
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop

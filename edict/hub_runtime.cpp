@@ -3,6 +3,7 @@
 #include "hub_runtime.h"
 #include "hub_directory.h"
 #include "hub_program.h"
+#include "hub_publication.h"
 #include "hub_transport.h"
 
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <limits.h>
 #include <map>
 #include <poll.h>
+#include <set>
 #include <signal.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
@@ -135,10 +137,16 @@ public:
             auto from = route.at("from").get<std::string>();
             auto to = route.at("to").get<std::string>();
             auto op = route.at("op").get<std::string>();
-            auto reply = route.value("reply", Json(false));
+            const auto reply = route.value("reply", Json(false));
+            const auto publication = route.value("publication", Json(false));
+            const auto key = std::make_tuple(from, to, op);
             if (!services.count(from) || !services.count(to) || !HubDirectory::validId(op) ||
-                (!reply.is_boolean() && reply != "true" && reply != "false") ||
-                !grants.emplace(std::make_tuple(from, to, op), reply == true || reply == "true").second)
+                !reply.is_boolean() || (!publication.is_boolean() && publication != "true" && publication != "false"))
+                throw std::runtime_error("invalid hub route");
+            if (publication == true || publication == "true") {
+                if (reply == true || !publicationGrants.insert(key).second)
+                    throw std::runtime_error("invalid or duplicate publication route");
+            } else if (!grants.emplace(key, reply.get<bool>()).second)
                 throw std::runtime_error("invalid or duplicate hub route");
         }
         state = {{"services", definitions}, {"routes", routes}};
@@ -164,16 +172,19 @@ private:
     HubProgram& policy;
     Trace report;
     Broker broker;
+    HubPublications publications{broker, store};
     Fd epoll;
     Json state;
     std::map<std::string, Service> services;
     std::map<std::tuple<std::string, std::string, std::string>, bool> grants;
+    std::set<std::tuple<std::string, std::string, std::string>> publicationGrants;
     std::map<uint64_t, Request> outstanding;
     uint64_t nextIncarnation = 0, nextCorrelation = 0;
     bool stopping = false;
 
     Channel channel(const Service& s) const { return {s.control.get(), store.epoch(), s.incarnation}; }
     void checkpoint(const char* status) {
+        state["publications"] = publications.catalog();
         state["live"] = Json::object();
         state["status"] = status;
         for (const auto& [id, s] : services) {
@@ -234,9 +245,11 @@ private:
         for (auto* peer : starting) channel(*peer).send({{"kind", "start"}});
     }
 
-    void error(Service& s, const std::string& reason, uint64_t correlation) {
+    void error(Service& s, const std::string& reason, uint64_t correlation, bool reservation = false) {
         report({{"kind", "error"}, {"id", s.id}, {"payload", reason}, {"correlation", correlation}});
-        channel(s).send({{"kind", "error"}, {"payload", reason}, {"correlation", std::to_string(correlation)}});
+        Json event = {{"kind", "error"}, {"payload", reason}, {"correlation", std::to_string(correlation)}};
+        if (reservation) event["reservation"] = correlation;
+        channel(s).send(event);
     }
 
     void route(Service& from, const Json& body, uint64_t correlation, bool reply) {
@@ -272,11 +285,68 @@ private:
                 {"sequence", d.sequence}, {"incarnation", to->incarnation}});
     }
 
+    void reserve(Service& s, const Json& frame) {
+        const auto target = frame.at("to").get<std::string>();
+        const auto op = frame.at("op").get<std::string>();
+        const auto request = frame.at("request").get<uint64_t>();
+        if (!publicationGrants.count({s.id, target, op})) return error(s, "denied", request, true);
+        auto& to = services.at(target);
+        if (to.phase != Phase::Running) return error(s, "unavailable", request, true);
+        root1::MailboxDescriptor d;
+        d.correlationId = ++nextCorrelation;
+        if (!encodeMessage(d, s.participant, s.id, op, "", false)) return error(s, "operation_too_long", request, true);
+        const auto* item = publications.reserve(s.incarnation, to.incarnation, target, frame.at("size").get<size_t>(), d);
+        if (!item) return error(s, "would_block", request, true);
+        channel(s).send({{"kind", "stage"}, {"request", request}, {"layer", item->notification.payloadHandle.layerId},
+                         {"publication", item->version}}, {item->backing.get()});
+    }
+
+    void publicationFrame(Service& s, const Json& frame) {
+        const auto& kind = frame.at("kind");
+        if (kind == "reserve") return reserve(s, frame);
+        const auto layer = frame.at("layer").get<uint32_t>();
+        const auto version = frame.at("publication").get<uint64_t>();
+        if (kind == "publish") {
+            auto& item = publications.publish(s.incarnation, layer, version, frame.at("metadata"));
+            auto& to = services.at(item.target);
+            if (to.phase != Phase::Running || to.incarnation != item.reader)
+                throw std::runtime_error("publication reader changed");
+            checkpoint("running"); // visibility must precede notification
+            item.notification.sequence = to.sequence + 1;
+            if (!broker.sendMailboxDescriptor(to.participant, item.notification)) {
+                publications.retire(layer);
+                checkpoint("running");
+                return error(s, "would_block", version);
+            }
+            ++to.sequence;
+            report({{"kind", "published"}, {"pid", s.pid}, {"layer", layer}, {"version", version},
+                    {"dev", item.metadata.at("dev")}, {"ino", item.metadata.at("ino")}, {"size", item.size}});
+        } else if (kind == "acquire") {
+            const auto* item = publications.acquire(s.incarnation, layer, version, frame.at("generation"));
+            if (!item) return error(s, "stale_publication", version);
+            checkpoint("running");
+            channel(s).send({{"kind", "view"}, {"layer", layer}, {"publication", version},
+                             {"metadata", item->metadata}, {"origin", item->origin}}, {item->backing.get()});
+        } else if (kind == "mapped") {
+            const auto& item = publications.pinned(s.incarnation, layer, version);
+            if (frame.at("dev") != item.metadata.at("dev") || frame.at("ino") != item.metadata.at("ino") ||
+                frame.at("size") != item.size) throw std::runtime_error("reader mapped different backing");
+            report({{"kind", "mapped"}, {"pid", s.pid}, {"layer", layer}, {"version", version},
+                    {"dev", frame.at("dev")}, {"ino", frame.at("ino")}, {"size", frame.at("size")}});
+        } else if (kind == "release") {
+            publications.pinned(s.incarnation, layer, version);
+            publications.retire(layer);
+            report({{"kind", "released"}, {"pid", s.pid}, {"layer", layer}, {"version", version}});
+            channel(s).send({{"kind", "released"}, {"view", std::to_string(version)}});
+        } else throw std::runtime_error("unknown publication command");
+    }
+
     void dispatch(Service& s) {
         if (s.phase != Phase::Running) return bootstrap(s);
         const auto frame = channel(s).receive();
-        if (frame.at("kind") != "action" || frame.at("request") != ++s.request)
+        if (frame.at("request") != ++s.request)
             throw std::runtime_error("invalid service action sequence");
+        if (frame.at("kind") != "action") return publicationFrame(s, frame);
         const auto& body = frame.at("body");
         const auto name = body.at("action").get<std::string>();
         if (body.contains("from") || body.contains("correlation") || body.contains("incarnation"))
@@ -298,6 +368,7 @@ private:
         const auto pid = s.pid;
         epoll_ctl(epoll.get(), EPOLL_CTL_DEL, s.control.get(), nullptr);
         const int status = s.reap(force);
+        publications.detach(s.incarnation);
         report({{"kind", "reaped"}, {"id", s.id}, {"pid", pid}, {"status", status}});
         return status;
     }
@@ -321,7 +392,8 @@ private:
     }
 
     void pump() {
-        auto deadline = Clock::time_point::max();
+        auto deadline = publications.deadline();
+        if (deadline <= Clock::now()) throw std::runtime_error("hub publication transfer timed out");
         for (auto& [id, s] : services) {
             if (s.phase == Phase::Hello || s.phase == Phase::Loading) {
                 if (s.deadline <= Clock::now()) throw std::runtime_error(id + ": startup timeout");
@@ -368,8 +440,11 @@ private:
                 const auto frame = channel(s).receive();
                 if (frame.at("kind") == "stopped") break;
                 // Cancel queued work during drain, but never swallow a failure.
-                if (frame.at("kind") != "action" || frame.at("request") != ++s.request)
+                if (frame.at("request") != ++s.request)
                     throw std::runtime_error(id + ": unexpected shutdown frame");
+                const auto& kind = frame.at("kind");
+                if (kind == "reserve" || kind == "publish" || kind == "acquire" || kind == "release" || kind == "mapped") continue;
+                if (kind != "action") throw std::runtime_error(id + ": invalid shutdown command");
                 const auto& body = frame.at("body");
                 const auto& action = body.at("action");
                 if (action != "send" && action != "reply" && action != "complete")

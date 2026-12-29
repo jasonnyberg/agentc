@@ -109,6 +109,9 @@ enum class PublicationPermission : uint16_t {
     ReadOnly = 1,
 };
 
+// FNV-1a digest of the exact manifest bytes, including the fnv1a64: prefix.
+std::string publicationHash(std::string_view bytes);
+
 struct PublicationDescriptor {
     PublicationLayerId layerId = 0;
     ParticipantId owner = 0;

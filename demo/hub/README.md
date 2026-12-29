@@ -34,13 +34,46 @@ The root returns the combined string in its `stop` action.
   automatic replay. Startup failure or `fail` aborts the group.
 - The root stamps sender identity, request sequence and correlation. The 96-byte
   inline slot carries a 10-byte header, sender ID, operation and text payload.
-  `needs_publication` rejects oversize messages; bulk publication is not wired
-  yet. `would_block` signals capacity pressure. The ring holds 64 descriptors.
+  `needs_publication` rejects oversize messages; use a separate explicit
+  publication grant for bulk data. `would_block` signals capacity pressure.
+  The ring holds 64 descriptors.
   Reply permissions are per route, scoped to a single request with a five-second
   timeout. Losing the responder reports `peer_lost` to the requester.
 - The directory is not a join endpoint. State locks isolate writers, but this
   mode does not snapshot or restore service workspaces. No durable queue or
   hostile same-user isolation is implied.
+
+## One-shot publication (Linux)
+
+```sh
+./build/edict/edict --hub "$(mktemp -d)" demo/hub/publication.edict
+```
+
+The producer requests a writable staging mapping, writes its text there, then
+closes the mapping and FD. Root1 seals the backing against writes and resizing,
+validates metadata, registers a logical layer and advertises a `PublishedSlab`
+descriptor. Only the designated reader incarnation can acquire it, once. The
+`published` and `mapped` events should have different PIDs but matching device,
+inode, size, layer and version. The reader reads the final eight bytes after
+closing its FD, releases the mapping, then reports `262144:ABCDEFGH`.
+
+- `publication:true` on a route authorizes `publish`, not normal inline `send`.
+  Specify `to`, `op`, and `payload`. `repeat` is optional (defaults to one);
+  the example repeats the unit locally to demonstrate a multi-page delivery.
+  Root1 sees the extent and metadata, never a control packet with the full data.
+- `on.publication` receives `from`, `op`, `size` and an opaque local `view`.
+  Retain `view` in the workspace to use it on later turns. `slice` takes `view`,
+  decimal byte `offset` and `length`; `on.slice` receives `view` and `payload`.
+  Request valid UTF-8 text boundaries, up to 4096 bytes and 16 chained slices.
+  `release` invalidates the view; `on.released` runs after broker acknowledgment.
+- One new layer per delivery. Up to 8 MiB each, 32 MiB total, 64 live deliveries
+  and eight per reader. Staging and acquisition each have a five-second deadline;
+  a timed-out transfer currently fails the group. Pins last until release or exit.
+- `$hub/publications/<epoch>/<layer>.json` is a historical manifest, not access
+  to a payload. The sealed memfd is transient; no payload recovery after restart.
+  The catalog lists unclaimed offers only. FNV detects accidental corruption,
+  not hostile changes. Computing digests scans mapped bytes; only small slices
+  are materialized in the receiving Edict VM.
 
 ## Adding a service
 

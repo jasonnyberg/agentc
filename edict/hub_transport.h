@@ -30,7 +30,8 @@ struct Channel {
     uint64_t epoch;
     uint64_t incarnation;
     void send(Json packet, const std::vector<int>& rights = {}) const;
-    Json receive() const;
+    // Service pump opts in to exactly one FD on stage/view frames only.
+    Json receive(Fd* grant = nullptr) const;
 };
 
 // The two exceptional frames are HELLO (no epoch yet) and WELCOME (two rights).

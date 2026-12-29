@@ -1,0 +1,9 @@
+# Repeat is optional. The host writes the service-local data into a shared mapping.
+[
+    {"action":"publish","to":"reader","op":"sample"} @out
+    seed.unit @out.payload
+    seed.repeat @out.repeat
+    out
+] @on.start
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop
