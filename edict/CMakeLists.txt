@@ -101,6 +101,11 @@ target_compile_definitions(libedict PRIVATE
     AGENTC_TCC_WORKER_EXECUTABLE="${CMAKE_CURRENT_BINARY_DIR}/agentc_tcc_worker_exec"
 )
 
+# Private Linux hub support used by the raw CLI and its integration tests.
+add_library(edict_hub STATIC hub_directory.cpp hub_transport.cpp hub_program.cpp hub_child.cpp hub_runtime.cpp)
+target_include_directories(edict_hub PUBLIC ${nlohmann_json_SOURCE_DIR})
+target_link_libraries(edict_hub PUBLIC libedict)
+
 # Create executable
 add_executable(edict
     main.cpp
@@ -108,7 +113,7 @@ add_executable(edict
     ../cpp-agent/runtime/persistence/session_state_store.cpp
 )
 target_include_directories(edict PRIVATE ${nlohmann_json_SOURCE_DIR})
-target_link_libraries(edict libedict)
+target_link_libraries(edict libedict edict_hub)
 
 add_executable(edict_worker_exec worker_exec_main.cpp)
 target_link_libraries(edict_worker_exec libedict)
@@ -197,6 +202,10 @@ add_executable(edict_tests
     tests/simple_assign_test.cpp
     tests/pi_simulation_test.cpp
     tests/session_cli_test.cpp
+    tests/hub_directory_test.cpp
+    tests/hub_program_test.cpp
+    tests/hub_process_test.cpp
+    tests/hub_transport_test.cpp
     tests/intern_worker_test.cpp
     tests/root1_primitive_module_test.cpp
     tests/root1_await_scheduler_test.cpp
@@ -216,7 +225,7 @@ target_compile_definitions(edict_tests PRIVATE
     AGENTC_HAVE_TCC=${AGENTC_HAVE_TCC}
     TEST_TCC_ADAPTER_PATH="${CMAKE_CURRENT_BINARY_DIR}/libagentc_tcc_test_adapter.so"
 )
-target_link_libraries(edict_tests libedict cartographer kanren gtest gtest_main pthread)
+target_link_libraries(edict_tests libedict edict_hub cartographer kanren gtest gtest_main pthread)
 add_dependencies(edict_tests edict edict_worker_exec agentmath_poc agentthreads_poc tree_sitter_edict)
 if(AGENTC_HAVE_TCC)
     add_dependencies(edict_tests agentc_tcc_worker_exec agentc_tcc_test_adapter)

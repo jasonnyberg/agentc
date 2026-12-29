@@ -1,0 +1,43 @@
+# Edict scalars are text. Store one decimal digit per place and carry on 9.
+{"digit":"0","more":""} @workspace.count
+{"0":"1","1":"2","2":"3","3":"4","4":"5","5":"6","6":"7","7":"8","8":"9"} overlay.new! @successor
+
+[
+    @place
+    place.more test & place.higher | {"digit":"0","more":""}
+] @word.higher
+
+[
+    @place
+    successor place.digit overlay.get! @next
+    next test &
+        place < next /@digit > / word.done
+    |
+        word.higher(place) @upper
+        place < "0" /@digit upper /@higher "yes" /@more > /
+        upper word.increment
+] @word.carry
+
+[
+    @place
+    place.digit swap concat!
+    place.more test & place.higher word.render | word.done
+] @word.prepend
+
+# Each step selects a compiled continuation. Tail-call it outside the branch.
+[ "" / ] @word.done
+[ word.carry! ! ] @word.increment
+[ word.prepend! ! ] @word.render
+
+[ {"action":"none"} ] @on.start
+
+[
+    workspace.count word.increment!
+    {"action":"reply"} @out
+    seed.prefix ":" concat! event.payload concat! ":" concat!
+    "" workspace.count word.render! concat! @out.payload
+    out
+] @on.message
+
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop

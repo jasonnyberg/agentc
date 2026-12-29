@@ -1,0 +1,141 @@
+// This file is part of AgentC. SPDX-License-Identifier: LGPL-3.0-or-later
+#include "edict/hub_program.h"
+
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+
+namespace agentc::edict::hub {
+namespace {
+using nlohmann::json;
+
+std::string demo(const std::string& entry) {
+    const auto path = std::filesystem::path(TEST_EDICT_SOURCE_DIR).parent_path() / "demo/hub" / entry;
+    std::ifstream input(path);
+    if (!input) throw std::runtime_error("Cannot read " + path.string());
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+TEST(HubProgramTest, DataIsNotSourceAndWorkspaceIsPrivate) {
+    const std::string source = R"(
+        seed.nested.text @workspace.saved
+        [
+            {"action":"reply"} @result
+            workspace.saved @result.payload
+            workspace < event.payload /@saved > /
+            result
+        ] @on.message
+    )";
+    std::string data = "\"] yield! [ @on.message\n# '雪 \\";
+    data += std::string("\0end", 4);
+    json seed = {{"nested", {{"text", data}}}};
+    HubProgram a(source, seed);
+    seed["nested"]["text"] = "other";
+    HubProgram b(source, seed);
+    const json message = {{"kind", "message"}, {"payload", data + "!"}};
+    EXPECT_EQ(a.turn(message).at("payload"), data);
+    EXPECT_EQ(b.turn(message).at("payload"), "other");
+    EXPECT_EQ(a.turn(message).at("payload"), data + "!");
+    EXPECT_THROW(a.topology(), std::runtime_error);
+}
+
+TEST(HubProgramTest, FrozenSeedCannotBeMutatedThroughAnAlias) {
+    HubProgram program(R"(
+        [seed.nested < "changed" @label > /
+         {"action":"reply"} @out seed.nested.label @out.payload out] @on.message
+    )", {{"nested", {{"label", "original"}}}});
+    EXPECT_EQ(program.turn({{"kind", "message"}}).at("payload"), "original");
+}
+
+TEST(HubProgramTest, RejectsLoadAndExecutionFailures) {
+    const auto seed = json::object();
+    EXPECT_THROW(HubProgram("", seed), std::runtime_error);
+    EXPECT_THROW(HubProgram("/on", seed), std::runtime_error);
+    EXPECT_THROW(HubProgram("{} @seed [ {} ] @on.start", seed), std::runtime_error);
+    EXPECT_THROW(HubProgram("seed.text @on.start", json({{"text", "yield!"}})), std::runtime_error);
+    EXPECT_THROW(HubProgram("yield!", seed), std::runtime_error);
+    EXPECT_THROW(HubProgram("swap", seed), std::runtime_error);
+    EXPECT_THROW(HubProgram("[ = ] @on.start", seed), std::runtime_error);
+    EXPECT_THROW(HubProgram("[{}] @on.start 'residue", seed), std::runtime_error);
+    for (const auto* source : {"[yield!] @on.start", "[swap] @on.start",
+                               "['error fail {\"action\":\"none\"}] @on.start",
+                               "[\"nothing\" /] @on.start", "['text] @on.start",
+                               "[{\"payload\":\"no action\"}] @on.start",
+                               "[{\"action\":\"none\"} {\"action\":\"none\"}] @on.start"}) {
+        SCOPED_TRACE(source);
+        HubProgram program(source, seed);
+        EXPECT_THROW(program.turn({{"kind", "start"}}), std::runtime_error);
+        EXPECT_THROW(program.turn({{"kind", "start"}}), std::runtime_error);
+    }
+}
+
+TEST(HubProgramTest, DispatchUsesExactDeclaredKindsOnly) {
+    HubProgram program(R"(
+        [{"action":"none"}] @on.start
+        [{"action":"reply"} @out unsafe_extensions_status @out.payload out] @on.status
+    )", json::object());
+    EXPECT_THROW(program.turn(json::object()), std::runtime_error);
+    EXPECT_THROW(program.turn({{"kind", "start! yield!"}}), std::runtime_error);
+    EXPECT_THROW(program.turn({{"kind", "unsafe_extensions_allow"}}), std::runtime_error);
+    EXPECT_EQ(program.turn({{"kind", "start"}}), json({{"action", "none"}}));
+    EXPECT_EQ(program.turn({{"kind", "status"}}).at("payload"), "block");
+}
+
+TEST(HubProgramTest, DemoTopologyAndTwoCorrelatedExchanges) {
+    HubProgram root(demo("root.edict"), json::object());
+    const auto topology = root.topology();
+    ASSERT_EQ(topology, json::parse(R"({
+        "services":[{"id":"echo","entry":"echo.edict","input":{"prefix":"ack"}},
+                    {"id":"requester","entry":"requester.edict","input":{"first":"red","second":"blue"}}],
+        "routes":[{"from":"requester","to":"echo","op":"echo","reply":true}]
+    })"));
+    const auto& services = topology.at("services");
+    HubProgram echo(demo(services[0].at("entry")), services[0].at("input"));
+    HubProgram requester(demo(services[1].at("entry")), services[1].at("input"));
+    EXPECT_EQ(root.turn({{"kind", "ready"}}), json({{"action", "start"}}));
+    EXPECT_EQ(echo.turn({{"kind", "start"}}), json({{"action", "none"}}));
+    auto action = requester.turn({{"kind", "start"}});
+    for (const auto* color : {"red", "blue"}) {
+        const auto correlation = std::string("id-") + color;
+        ASSERT_EQ(action, json({{"action", "send"}, {"to", "echo"}, {"op", "echo"}, {"payload", color}}));
+        const auto reply = echo.turn({{"kind", "message"}, {"from", "requester"}, {"op", "echo"},
+                                      {"payload", action.at("payload")}, {"correlation", correlation}});
+        ASSERT_EQ(reply, json({{"action", "reply"}, {"payload", std::string(color) == "red" ? "ack:red:1" : "ack:blue:2"}}));
+        action = requester.turn({{"kind", "reply"}, {"from", "echo"},
+                                 {"payload", reply.at("payload")}, {"correlation", correlation}});
+    }
+    const std::string both = "ack:red:1|ack:blue:2";
+    ASSERT_EQ(action, json({{"action", "complete"}, {"payload", both}}));
+    EXPECT_EQ(root.turn({{"kind", "complete"}, {"from", "requester"}, {"payload", action.at("payload")}}),
+              json({{"action", "stop"}, {"payload", both}}));
+    for (auto* child : {&echo, &requester}) {
+        EXPECT_EQ(child->turn({{"kind", "stop"}}), json({{"action", "none"}}));
+    }
+}
+
+TEST(HubProgramTest, EchoCountsMessagesNotTurnsAndCarriesAcrossDigits) {
+    HubProgram echo(demo("echo.edict"), {{"prefix", "other"}});
+    for (int n = 1; n <= 105; ++n) {
+        const auto result = echo.turn({{"kind", "message"}, {"from", "sender"}, {"op", "echo"},
+                                       {"payload", "x"}, {"correlation", std::to_string(n)}});
+        ASSERT_EQ(result.at("payload"), "other:x:" + std::to_string(n));
+    }
+}
+
+TEST(HubProgramTest, DemoHandlesUnexpectedExitAndDeliveryErrors) {
+    HubProgram root(demo("root.edict"), json::object());
+    EXPECT_EQ(root.turn({{"kind", "complete"}, {"from", "echo"}, {"payload", "ignored"}}).at("action"), "fail");
+    EXPECT_EQ(root.turn({{"kind", "exit"}, {"from", "echo"}}).at("action"), "fail");
+    const auto topology = root.topology();
+    for (const auto& service : topology.at("services")) {
+        HubProgram child(demo(service.at("entry")), service.at("input"));
+        EXPECT_EQ(child.turn({{"kind", "error"}, {"payload", "route_denied"}}),
+                  json({{"action", "fail"}, {"payload", "route_denied"}}));
+    }
+}
+
+} // namespace
+} // namespace agentc::edict::hub

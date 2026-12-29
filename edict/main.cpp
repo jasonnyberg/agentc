@@ -25,6 +25,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include "edict_repl.h"
+#include "hub_runtime.h"
 #include "edict_compiler.h"
 #include "edict_vm.h"
 #include "root1_await_scheduler.h"
@@ -274,6 +275,7 @@ bool saveSession(StartupSession& session, agentc::edict::EdictVM& vm) {
 
 static void printUsage(const char* name) {
     std::cout << "Usage:\n";
+    std::cout << "  " << name << " --hub DIR ROOT.edict                         # supervise Edict services\n";
     std::cout << "  " << name << " [--session ID] [--session-base DIR]            # start REPL\n";
     std::cout << "  " << name << " [--session ID] [--session-base DIR] -e CODE   # evaluate CODE and print stack\n";
     std::cout << "  " << name << " [--session ID] [--session-base DIR] FILE      # execute script file\n";
@@ -322,6 +324,13 @@ static CPtr<agentc::ListreeValue> stackListAt(CPtr<agentc::ListreeValue> items, 
 int main(int argc, char** argv) {
     try {
         startupTrace("main-enter");
+        if (argc >= 2 && std::string(argv[1]) == "--hub") {
+            if (argc != 4) { printUsage(argv[0]); return 2; }
+            return agentc::edict::hub::runHub(argv[2], argv[3]);
+        }
+        if (argc == 2 && std::string(argv[1]) == "--hub-child") {
+            return agentc::edict::hub::runChild();
+        }
         StartupOptions options = parseStartupOptions(argc, argv);
         if (options.help) {
             printUsage(argv[0]);

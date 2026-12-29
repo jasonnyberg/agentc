@@ -1,0 +1,24 @@
+# One in-flight request. The host attaches and checks correlation IDs.
+"" @workspace.have_first
+
+[
+    @text
+    {"action":"send","to":"echo","op":"echo"} @out
+    text @out.payload
+    out
+] @word.send
+
+[ word.send(seed.first) ] @on.start
+
+[
+    workspace.have_first test &
+        {"action":"complete"} @out
+        workspace.first "|" concat! event.payload concat! @out.payload
+        out
+    |
+        workspace < event.payload @first "yes" /@have_first > /
+        word.send(seed.second)
+] @on.reply
+
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop

@@ -134,6 +134,17 @@ bool validatePublicationManifest(const PublicationDescriptor& publication, std::
 }
 
 #if defined(__linux__)
+static_assert(std::atomic<uint64_t>::is_always_lock_free,
+              "CoordinationSlab requires process-shared lock-free counters");
+
+bool ringDoorbell(int fd) {
+    while (eventfd_write(fd, 1) != 0) {
+        if (errno == EINTR) continue;
+        return errno == EAGAIN; // Saturated: already readable.
+    }
+    return true;
+}
+
 uint64_t encodeEpollData(ParticipantId participant, bool pidFd) {
     return (participant << 1) | (pidFd ? 1ull : 0ull);
 }
@@ -300,54 +311,71 @@ std::unique_ptr<CoordinationSlab> CoordinationSlab::createAnonymousForTests() {
 
 std::unique_ptr<CoordinationSlab> CoordinationSlab::createFileBacked(const std::string& path, bool reset) {
 #if defined(__linux__)
-    const size_t bytes = sizeof(CoordinationSlabLayout);
-    int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd < 0) {
+    auto slab = std::unique_ptr<CoordinationSlab>(new CoordinationSlab(nullptr, 0, -1, true));
+    slab->fd_ = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (slab->fd_ < 0) {
         throw std::runtime_error("CoordinationSlab: open failed");
     }
-
-    if (reset && ftruncate(fd, static_cast<off_t>(bytes)) != 0) {
-        close(fd);
-        throw std::runtime_error("CoordinationSlab: ftruncate failed");
-    }
-
-    struct stat st{};
-    if (fstat(fd, &st) != 0) {
-        close(fd);
-        throw std::runtime_error("CoordinationSlab: fstat failed");
-    }
-    if (static_cast<size_t>(st.st_size) < bytes) {
-        close(fd);
-        throw std::runtime_error("CoordinationSlab: existing file is too small");
-    }
-
-    void* mapping = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (mapping == MAP_FAILED) {
-        close(fd);
-        throw std::runtime_error("CoordinationSlab: file mmap failed");
-    }
-
-    auto* layout = static_cast<CoordinationSlabLayout*>(mapping);
-    if (reset) {
-        layout = new (mapping) CoordinationSlabLayout();
-        layout->header.headerBytes = sizeof(CoordinationSlabHeader);
-        layout->header.mappingBytes = bytes;
-        msync(mapping, bytes, MS_SYNC);
-    } else if (layout->header.magic != kCoordinationSlabMagic ||
-               layout->header.version != kCoordinationSlabVersion ||
-               layout->header.mappingBytes != bytes) {
-        munmap(mapping, bytes);
-        close(fd);
-        throw std::runtime_error("CoordinationSlab: incompatible existing mapping");
-    }
-
-    return std::unique_ptr<CoordinationSlab>(new CoordinationSlab(mapping, bytes, fd, true));
+    slab->mapFile(reset, false);
+    return slab;
 #else
     (void)path;
     (void)reset;
     throw std::runtime_error("CoordinationSlab requires Linux mmap");
 #endif
 }
+
+std::unique_ptr<CoordinationSlab> CoordinationSlab::createFromFd(int fd, bool reset) {
+#if defined(__linux__)
+    auto slab = std::unique_ptr<CoordinationSlab>(new CoordinationSlab(nullptr, 0, -1, true));
+    slab->fd_ = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (slab->fd_ < 0) {
+        throw std::runtime_error("CoordinationSlab: cannot duplicate fd");
+    }
+    slab->mapFile(reset, true);
+    return slab;
+#else
+    (void)fd;
+    (void)reset;
+    throw std::runtime_error("CoordinationSlab requires Linux mmap");
+#endif
+}
+
+#if defined(__linux__)
+void CoordinationSlab::mapFile(bool reset, bool strict) {
+    constexpr off_t bytes = sizeof(CoordinationSlabLayout);
+    struct stat st{};
+    if (fstat(fd_, &st) != 0) {
+        throw std::runtime_error("CoordinationSlab: fstat failed");
+    }
+    if (strict && (!S_ISREG(st.st_mode) || (fcntl(fd_, F_GETFL) & O_ACCMODE) != O_RDWR ||
+                   st.st_size != (reset ? 0 : bytes))) {
+        throw std::runtime_error("CoordinationSlab: expected RW regular file of exact size");
+    }
+    if (reset && ftruncate(fd_, bytes) != 0) {
+        throw std::runtime_error("CoordinationSlab: ftruncate failed");
+    }
+    if (!reset && st.st_size < bytes) {
+        throw std::runtime_error("CoordinationSlab: existing file is too small");
+    }
+
+    void* mapping = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+    if (mapping == MAP_FAILED) {
+        throw std::runtime_error("CoordinationSlab: file mmap failed");
+    }
+
+    mappingBytes_ = bytes;
+    layout_ = static_cast<CoordinationSlabLayout*>(mapping);
+    if (reset) {
+        layout_ = new (mapping) CoordinationSlabLayout();
+        layout_->header.headerBytes = sizeof(CoordinationSlabHeader);
+        layout_->header.mappingBytes = bytes;
+        msync(mapping, bytes, MS_SYNC);
+    } else if (!valid()) {
+        throw std::runtime_error("CoordinationSlab: incompatible existing mapping");
+    }
+}
+#endif
 
 CoordinationSlab::CoordinationSlab(void* mapping, size_t mappingBytes, int fd, bool fileBacked)
     : layout_(static_cast<CoordinationSlabLayout*>(mapping)),
@@ -375,6 +403,10 @@ bool CoordinationSlab::valid() const {
     return layout_ &&
            layout_->header.magic == kCoordinationSlabMagic &&
            layout_->header.version == kCoordinationSlabVersion &&
+           layout_->header.headerBytes == sizeof(CoordinationSlabHeader) &&
+           layout_->header.participantSlots == kCoordinationParticipantSlots &&
+           layout_->header.resourceSlots == kCoordinationResourceSlots &&
+           layout_->header.mailboxRingCapacity == kMailboxRingCapacity &&
            layout_->header.mappingBytes == mappingBytes_;
 }
 
@@ -501,12 +533,13 @@ bool Root1ResourceBroker::available() const {
 
 ParticipantId Root1ResourceBroker::registerParticipant() {
 #if defined(__linux__)
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (nextParticipant_ >= kRemoteBit) throw std::runtime_error("Root1ResourceBroker: participant IDs exhausted");
     int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (fd < 0) {
         throw std::runtime_error("Root1ResourceBroker: eventfd failed");
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
     ParticipantId id = nextParticipant_++;
 
     epoll_event event{};
@@ -530,12 +563,13 @@ ParticipantId Root1ResourceBroker::registerParticipant() {
 
 ParticipantId Root1ResourceBroker::registerParticipantOnSlab(CoordinationSlab& slab) {
 #if defined(__linux__)
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (nextParticipant_ >= kRemoteBit) throw std::runtime_error("Root1ResourceBroker: participant IDs exhausted");
     int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (fd < 0) {
         throw std::runtime_error("Root1ResourceBroker: eventfd failed");
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
     ParticipantId id = nextParticipant_++;
     CoordinationParticipantSlot* slot = slab.allocateParticipantSlot(id);
     if (!slot) {
@@ -562,11 +596,59 @@ ParticipantId Root1ResourceBroker::registerParticipantOnSlab(CoordinationSlab& s
 #endif
 }
 
+ParticipantId Root1ResourceBroker::registerRemoteParticipant(CoordinationSlab& slab) {
+#if defined(__linux__)
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!slab.valid()) throw std::runtime_error("Root1ResourceBroker: invalid coordination slab");
+
+    // Do not adopt an existing slot (it may still have a live reader).
+    ParticipantId id;
+    do {
+        if (nextParticipant_ >= kRemoteBit) throw std::runtime_error("Root1ResourceBroker: participant IDs exhausted");
+        id = kRemoteBit | nextParticipant_++;
+    } while (slab.findParticipantSlot(id));
+
+    // Perform the throwing map allocation first, and claim the slot last.
+    auto entry = remoteInboxes_.try_emplace(id).first;
+    auto& inbox = entry->second;
+    inbox.eventFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (inbox.eventFd < 0) {
+        remoteInboxes_.erase(entry);
+        throw std::runtime_error("Root1ResourceBroker: remote eventfd failed");
+    }
+    inbox.slot = slab.allocateParticipantSlot(id);
+    if (!inbox.slot) {
+        close(inbox.eventFd);
+        remoteInboxes_.erase(entry);
+        throw std::runtime_error("Root1ResourceBroker: no coordination slab participant slots available");
+    }
+    return id;
+#else
+    (void)slab;
+    throw std::runtime_error("Root1ResourceBroker requires Linux eventfd");
+#endif
+}
+
+void Root1ResourceBroker::detachRemoteParticipant(ParticipantId participant) {
+#if defined(__linux__)
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto entry = remoteInboxes_.find(participant);
+    if (entry == remoteInboxes_.end()) return;
+    auto* slot = entry->second.slot;
+    close(entry->second.eventFd);
+    remoteInboxes_.erase(entry);
+    // Only the hub allocates slots. The child must already be reaped.
+    slot->participantId.compare_exchange_strong(participant, 0, std::memory_order_release);
+#else
+    (void)participant;
+#endif
+}
+
 bool Root1ResourceBroker::reconstructParticipantFromSlab(CoordinationSlab& slab,
                                                          ParticipantId participant,
                                                          bool notifyPending) {
 #if defined(__linux__)
-    if (participant == 0) {
+    if (participant == 0 || (participant & kRemoteBit)) {
         return false;
     }
 
@@ -634,11 +716,15 @@ std::vector<ParticipantId> Root1ResourceBroker::reconstructParticipantsFromSlab(
 
 bool Root1ResourceBroker::hasParticipant(ParticipantId participant) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return isValidParticipantLocked(participant);
+    return isValidParticipantLocked(participant) || remoteInboxes_.count(participant) != 0;
 }
 
 int Root1ResourceBroker::participantEventFd(ParticipantId participant) const {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (participant & kRemoteBit) {
+        auto it = remoteInboxes_.find(participant);
+        return it == remoteInboxes_.end() ? -1 : it->second.eventFd;
+    }
     auto it = participants_.find(participant);
     return it == participants_.end() ? -1 : it->second.eventFd;
 }
@@ -684,14 +770,14 @@ bool Root1ResourceBroker::attachParticipantPid(ParticipantId participant, pid_t 
 }
 
 bool Root1ResourceBroker::tryAcquire(ResourceState& state, ParticipantId participant) const {
-    if (participant == 0) {
+    if (participant == 0 || (participant & kRemoteBit)) {
         return false;
     }
     return tryAcquireUnlocked(state, participant);
 }
 
 AcquireStatus Root1ResourceBroker::acquireOrQueue(const ResourceKey& key, ResourceState& state, ParticipantId participant) {
-    if (participant == 0) {
+    if (participant == 0 || (participant & kRemoteBit)) {
         return AcquireStatus::InvalidParticipant;
     }
 
@@ -1020,13 +1106,15 @@ std::vector<PublicationLayerId> Root1ResourceBroker::recoverExpiredPublicationLe
 
 bool Root1ResourceBroker::sendMailboxMessage(ParticipantId participant, std::string payload, uint64_t sequence) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!isValidParticipantLocked(participant)) {
-        return false;
-    }
-
     MailboxDescriptor descriptor;
     descriptor.eventKind = MailboxEventKind::Message;
     descriptor.sequence = sequence;
+    if (participant & kRemoteBit) {
+        return setInlinePayload(descriptor, payload) && pushDescriptorLocked(participant, descriptor);
+    }
+    if (!isValidParticipantLocked(participant)) {
+        return false;
+    }
     setInlinePayload(descriptor, payload);
     pushDescriptorLocked(participant, descriptor);
 
@@ -1040,9 +1128,6 @@ bool Root1ResourceBroker::sendMailboxMessage(ParticipantId participant, std::str
 
 bool Root1ResourceBroker::sendMailboxDescriptor(ParticipantId participant, const MailboxDescriptor& descriptor) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!isValidParticipantLocked(participant)) {
-        return false;
-    }
     return pushDescriptorLocked(participant, descriptor);
 }
 
@@ -1149,7 +1234,7 @@ bool Root1ResourceBroker::notifyParticipantLocked(ParticipantId participant) con
     if (it == participants_.end()) {
         return false;
     }
-    return eventfd_write(it->second.eventFd, 1) == 0;
+    return ringDoorbell(it->second.eventFd);
 #else
     (void)participant;
     return false;
@@ -1166,6 +1251,23 @@ void Root1ResourceBroker::pushEventLocked(ParticipantId participant, BrokerEvent
 }
 
 bool Root1ResourceBroker::pushDescriptorLocked(ParticipantId participant, const MailboxDescriptor& descriptor) {
+#if defined(__linux__)
+    if (participant & kRemoteBit) {
+        auto remote = remoteInboxes_.find(participant);
+        if (remote == remoteInboxes_.end() || descriptor.eventKind != MailboxEventKind::Message ||
+            descriptor.inlineSize > kMailboxInlineBytes ||
+            (descriptor.payloadKind != MailboxPayloadKind::InlineBytes &&
+             descriptor.payloadKind != MailboxPayloadKind::None)) {
+            return false;
+        }
+        auto& inbox = remote->second;
+        if (!inbox.slot->mailbox.tryPush(descriptor)) return false;
+        if (!ringDoorbell(inbox.eventFd)) {
+            throw std::runtime_error("Root1ResourceBroker: remote notification failed after enqueue");
+        }
+        return true;
+    }
+#endif
     auto it = participants_.find(participant);
     if (it == participants_.end() || !it->second.descriptorMailbox) {
         return false;
@@ -1267,6 +1369,10 @@ std::vector<ResourceKey> Root1ResourceBroker::recoverParticipantLeasesLocked(Par
 void Root1ResourceBroker::closeAllFds() {
 #if defined(__linux__)
     std::lock_guard<std::mutex> lock(mutex_);
+    // Do not touch borrowed slab memory here. Explicit detach after reaping
+    // the reader is what makes a remote slot safe to reuse.
+    for (auto& entry : remoteInboxes_) close(entry.second.eventFd);
+    remoteInboxes_.clear();
     for (auto& entry : participants_) {
         if (entry.second.eventFd >= 0) {
             close(entry.second.eventFd);

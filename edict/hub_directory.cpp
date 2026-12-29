@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include "hub_directory.h"
+
+#include <cerrno>
+#include <filesystem>
+#include <stdexcept>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace agentc::edict::hub {
+namespace {
+using nlohmann::json;
+constexpr int safeOpen = O_CLOEXEC | O_NOFOLLOW;
+constexpr auto catalogName = "catalog.json";
+constexpr size_t maxCatalogBytes = 16 * 1024 * 1024;
+
+[[noreturn]] void fail(const std::string& operation) {
+    throw std::system_error(errno, std::generic_category(), "hub: " + operation);
+}
+
+struct Fd {
+    int fd;
+    explicit Fd(int value) : fd(value) {}
+    ~Fd() { if (fd >= 0) ::close(fd); }
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    Fd(Fd&& other) noexcept : fd(other.release()) {}
+    int release() { return std::exchange(fd, -1); }
+};
+
+void syncFd(int fd) {
+    if (::fsync(fd) != 0) fail("fsync");
+}
+
+void checkPrivate(int fd, const std::string& name, bool directory) {
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) fail("stat " + name);
+    const bool valid = directory ? S_ISDIR(st.st_mode) && (st.st_mode & 07777) == 0700
+                                 : S_ISREG(st.st_mode) && (st.st_mode & 07777) == 0600 && st.st_nlink == 1;
+    if (!valid || st.st_uid != ::geteuid()) {
+        throw std::runtime_error("hub: unsafe owner, mode or type: " + name);
+    }
+}
+
+Fd directoryAt(int parent, const std::string& name, bool create = false) {
+    if (create && ::mkdirat(parent, name.c_str(), 0700) != 0 && errno != EEXIST) {
+        fail("mkdir " + name);
+    }
+    Fd dir(::openat(parent, name.c_str(), O_DIRECTORY | O_RDONLY | safeOpen));
+    if (dir.fd < 0) fail("open directory " + name);
+    checkPrivate(dir.fd, name, true);
+    return dir;
+}
+
+// O_NOFOLLOW applies only to the final component of an openat call. Pin
+// ancestors one at a time; only the hub itself and its children must be 0700.
+Fd openRoot(const std::string& path, bool create) {
+    if (path.empty() || path.find('\0') != std::string::npos) {
+        throw std::invalid_argument("hub: invalid directory path");
+    }
+    const std::filesystem::path root(path);
+    Fd parent(::open(root.is_absolute() ? "/" : ".", O_PATH | O_DIRECTORY | safeOpen));
+    if (parent.fd < 0) fail("open path base");
+    std::string leaf;
+    for (const auto& part : root.relative_path()) {
+        if (part.empty() || part == ".") continue;
+        if (part == "..") throw std::invalid_argument("hub: path traversal");
+        if (!leaf.empty()) {
+            Fd next(::openat(parent.fd, leaf.c_str(), O_PATH | O_DIRECTORY | safeOpen));
+            if (next.fd < 0) fail("open parent " + leaf);
+            std::swap(parent.fd, next.fd);
+        }
+        leaf = part.string();
+    }
+    return directoryAt(parent.fd, leaf.empty() ? "." : leaf, create);
+}
+
+Fd privateFile(int parent, const std::string& name, int flags) {
+    Fd file(::openat(parent, name.c_str(), flags | safeOpen, 0600));
+    if (file.fd < 0) fail("open " + name);
+    checkPrivate(file.fd, name, false);
+    return file;
+}
+
+Fd exclusiveLock(int parent, const std::string& name, bool create) {
+    auto file = privateFile(parent, name, O_RDWR | O_NONBLOCK | (create ? O_CREAT : 0));
+    if (::flock(file.fd, LOCK_EX | LOCK_NB) != 0) fail("lock " + name);
+    return file;
+}
+
+json readCatalog(int root) {
+    Fd file(::openat(root, catalogName, O_RDONLY | O_NONBLOCK | safeOpen));
+    if (file.fd < 0) {
+        if (errno == ENOENT) return nullptr;
+        fail("open catalog");
+    }
+    checkPrivate(file.fd, catalogName, false);
+    std::string bytes;
+    char chunk[8192];
+    for (;;) {
+        auto count = ::read(file.fd, chunk, sizeof(chunk));
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) fail("read catalog");
+        if (count == 0) break;
+        if (bytes.size() + count > maxCatalogBytes) throw std::runtime_error("hub: oversized catalog");
+        bytes.append(chunk, count);
+    }
+    auto doc = json::parse(bytes, nullptr, false);
+    if (bytes.find('\0') != std::string::npos || !doc.contains("version") ||
+        !doc.at("version").is_number_unsigned() || doc.at("version") != 1 ||
+        !doc.contains("epoch") || !doc.at("epoch").is_number_unsigned() || doc.at("epoch") == 0 ||
+        !doc.contains("revision") || !doc.at("revision").is_number_unsigned() || doc.at("revision") == 0 ||
+        !doc.contains("state")) {
+        throw std::runtime_error("hub: malformed or unsupported catalog");
+    }
+    return doc;
+}
+
+void writeSynced(int fd, const std::string& bytes) {
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+        auto n = ::write(fd, bytes.data() + offset, bytes.size() - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) fail("write");
+        if (!n) throw std::runtime_error("hub: short write");
+        offset += n;
+    }
+    syncFd(fd);
+}
+
+void writeCatalog(int root, uint64_t epoch, uint64_t& revision, const json& state) {
+    if (revision == UINT64_MAX) throw std::overflow_error("hub: revision exhausted");
+    const auto bytes = json{{"version", 1}, {"epoch", epoch}, {"revision", revision + 1},
+                            {"state", state}}.dump();
+    if (bytes.size() > maxCatalogBytes) throw std::runtime_error("hub: oversized catalog");
+
+    // Never reopen or truncate a temporary left behind by a crashed owner.
+    const auto prefix = ".catalog.tmp." + std::to_string(::getpid()) + ".";
+    for (unsigned i = 0; ; ++i) {
+        const auto temp = prefix + std::to_string(i);
+        Fd file(::openat(root, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | safeOpen, 0600));
+        if (file.fd < 0 && errno == EEXIST) continue;
+        if (file.fd < 0) fail("create temporary catalog");
+        try {
+            checkPrivate(file.fd, temp, false);
+            writeSynced(file.fd, bytes);
+            if (::renameat(root, temp.c_str(), root, catalogName) != 0) fail("publish catalog");
+        } catch (...) {
+            ::unlinkat(root, temp.c_str(), 0);
+            throw;
+        }
+        ++revision; // rename is visible even if the durability barrier fails
+        syncFd(root);
+        return;
+    }
+}
+
+Fd application(int root, const std::string& id, bool create) {
+    if (!HubDirectory::validId(id)) throw std::invalid_argument("hub: invalid application id");
+    auto apps = directoryAt(root, "applications");
+    auto app = directoryAt(apps.fd, id, create);
+    directoryAt(app.fd, "state", create);
+    if (create) syncFd(apps.fd);
+    return app;
+}
+} // namespace
+
+HubDirectory::HubDirectory(const std::string& path) {
+    auto root = openRoot(path, true);
+    auto owner = exclusiveLock(root.fd, "owner.lock", true);
+    const auto prior = readCatalog(root.fd);
+    if (!prior.is_null()) {
+        const auto previous = prior.at("epoch").get<uint64_t>();
+        if (previous == UINT64_MAX) throw std::overflow_error("hub: epoch exhausted");
+        epoch_ = previous + 1;
+        revision_ = prior.at("revision").get<uint64_t>();
+    }
+    directoryAt(root.fd, "applications", true);
+    auto coordination = directoryAt(root.fd, "coordination", true);
+    const auto epochName = std::to_string(epoch_);
+    struct stat st{};
+    if (::fstatat(coordination.fd, epochName.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        throw std::runtime_error("hub: stale catalog would reuse an existing epoch");
+    }
+    if (errno != ENOENT) fail("check epoch");
+    // Prior live bindings are not evidence of liveness. Reserve this epoch
+    // durably before creating any artifacts named after it.
+    writeCatalog(root.fd, epoch_, revision_, json::object());
+    if (::mkdirat(coordination.fd, epochName.c_str(), 0700) != 0) fail("create fresh epoch");
+    syncFd(coordination.fd);
+    root_ = root.release();
+    owner_ = owner.release();
+}
+
+HubDirectory::~HubDirectory() {
+    ::close(owner_);
+    ::close(root_);
+}
+
+void HubDirectory::commit(const json& state) {
+    std::lock_guard<std::mutex> guard(commitMutex_);
+    privateFile(root_, catalogName, O_RDONLY | O_NONBLOCK);
+    writeCatalog(root_, epoch_, revision_, state);
+}
+
+bool HubDirectory::validId(const std::string& id) {
+    constexpr std::string_view allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-";
+    return !id.empty() && id.size() <= 64 && id.find_first_of("_.-") != 0 &&
+           id.find_first_not_of(allowed) == std::string::npos;
+}
+
+void HubDirectory::define(const std::string& id, const json& definition) {
+    auto app = application(root_, id, true);
+    privateFile(app.fd, "state.lock", O_RDWR | O_NONBLOCK | O_CREAT);
+    auto definitions = directoryAt(app.fd, "definitions", true);
+    auto bytes = definition.dump();
+    auto file = privateFile(definitions.fd, std::to_string(epoch_) + ".json", O_CREAT | O_EXCL | O_WRONLY);
+    writeSynced(file.fd, bytes);
+    syncFd(definitions.fd);
+    syncFd(app.fd);
+}
+
+int HubDirectory::createInbox(uint64_t incarnation) {
+    auto coordination = directoryAt(root_, "coordination");
+    auto epochDir = directoryAt(coordination.fd, std::to_string(epoch_));
+    auto inbox = privateFile(epochDir.fd, std::to_string(incarnation) + ".slab", O_CREAT | O_EXCL | O_RDWR);
+    syncFd(epochDir.fd);
+    return inbox.release();
+}
+
+int HubDirectory::lockState(const std::string& path, const std::string& id) {
+    auto root = openRoot(path, false);
+    auto app = application(root.fd, id, false);
+    return exclusiveLock(app.fd, "state.lock", false).release();
+}
+
+} // namespace agentc::edict::hub

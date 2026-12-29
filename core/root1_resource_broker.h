@@ -194,6 +194,9 @@ class CoordinationSlab {
 public:
     static std::unique_ptr<CoordinationSlab> createAnonymousForTests();
     static std::unique_ptr<CoordinationSlab> createFileBacked(const std::string& path, bool reset);
+    // Borrows fd. Reset requires exclusive use of a new empty RW file;
+    // attach never resizes or initializes an existing mapping.
+    static std::unique_ptr<CoordinationSlab> createFromFd(int fd, bool reset);
 
     ~CoordinationSlab();
 
@@ -216,6 +219,7 @@ public:
     ResourceState* resourceState(const ResourceKey& key);
 
 private:
+    void mapFile(bool reset, bool strict);
     CoordinationSlab(void* mapping, size_t mappingBytes, int fd, bool fileBacked);
 
     CoordinationSlabLayout* layout_ = nullptr;
@@ -249,6 +253,10 @@ public:
 
     ParticipantId registerParticipant();
     ParticipantId registerParticipantOnSlab(CoordinationSlab& slab);
+    // Outbound descriptor inbox only. Pass the borrowed eventfd to the sole
+    // reader; detach after it exits and before destroying the slab.
+    ParticipantId registerRemoteParticipant(CoordinationSlab& slab);
+    void detachRemoteParticipant(ParticipantId participant);
     bool reconstructParticipantFromSlab(CoordinationSlab& slab, ParticipantId participant, bool notifyPending = true);
     std::vector<ParticipantId> reconstructParticipantsFromSlab(CoordinationSlab& slab, bool notifyPending = true);
     bool hasParticipant(ParticipantId participant) const;
@@ -286,6 +294,8 @@ public:
     std::vector<PublicationLayerId> recoverExpiredPublicationLeases(uint64_t nowTick);
 
     bool sendMailboxMessage(ParticipantId participant, std::string payload, uint64_t sequence = 0);
+    // False means not queued. A permanent remote wake error throws after
+    // enqueue: delivery is uncertain, so the caller must not retry.
     bool sendMailboxDescriptor(ParticipantId participant, const MailboxDescriptor& descriptor);
     bool sendCancellation(ParticipantId participant, uint64_t correlationId, std::string reason = {});
     bool sendBackpressure(ParticipantId participant, uint64_t correlationId, std::string reason = {});
@@ -294,6 +304,15 @@ public:
     std::vector<MailboxDescriptor> drainMailboxDescriptors(ParticipantId participant);
 
 private:
+    // This bit is already unavailable to resource owners and epoll IDs.
+    // Reserve it for remote inboxes without locking the local CAS path.
+    static constexpr ParticipantId kRemoteBit = ResourceState::kContendedBit;
+
+    struct RemoteInbox {
+        CoordinationParticipantSlot* slot = nullptr;
+        int eventFd = -1;
+    };
+
     struct ParticipantRecord {
         int eventFd = -1;
         std::vector<BrokerEvent> mailbox;
@@ -333,6 +352,7 @@ private:
     GrantToken nextGrantToken_ = 1;
     PublicationLayerId nextPublicationLayerId_ = 1;
     std::unordered_map<ParticipantId, ParticipantRecord> participants_;
+    std::unordered_map<ParticipantId, RemoteInbox> remoteInboxes_;
     std::unordered_map<ResourceKey, std::deque<ParticipantId>, ResourceKeyHash> waiters_;
     std::unordered_map<ResourceKey, LeaseRecord, ResourceKeyHash> leases_;
     std::unordered_map<PublicationLayerId, PublicationLeaseRecord> publicationLeases_;

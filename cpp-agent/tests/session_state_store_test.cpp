@@ -12,12 +12,17 @@
 
 #include "../../edict/static_declaration_image.h"
 
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <nlohmann/json.hpp>
+#include <sys/file.h>
+#include <sys/stat.h>
 
 #ifndef TEST_SOURCE_DIR
 #define TEST_SOURCE_DIR "."
@@ -123,6 +128,56 @@ TEST(SessionStateStoreTest, RoundTripsCanonicalAgentRootThroughListreeBackedStor
 
     store.clear();
     EXPECT_FALSE(store.exists());
+}
+
+TEST(SessionStateStoreTest, HubSiblingFilesSurvivePrivateSave) {
+    namespace fs = std::filesystem;
+    auto pattern = (fs::temp_directory_path() / "agentc-hub-state-XXXXXX").string();
+    ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
+    const fs::path hub(pattern);
+    const auto app = hub / "applications/echo";
+    const auto lock = app / "state.lock";
+    fs::create_directories(app / "state");
+    const std::map<fs::path, std::string> siblings{
+        {hub / "catalog.json", R"({"epoch":1})"},
+        {app / "definitions/1.json", R"({"entry":"echo.edict"})"},
+        {hub / "applications/other/state/roots.bin", "other snapshot"},
+        {hub / "coordination/1/7.slab", "inbox"},
+    };
+    for (const auto& [path, bytes] : siblings) {
+        fs::create_directories(path.parent_path());
+        ASSERT_TRUE(std::ofstream(path) << bytes);
+    }
+
+    using File = std::unique_ptr<FILE, int (*)(FILE*)>;
+    File writer(std::fopen(lock.c_str(), "w+"), std::fclose);
+    ASSERT_TRUE(writer);
+    ASSERT_EQ(::flock(::fileno(writer.get()), LOCK_EX | LOCK_NB), 0);
+    struct stat held{};
+    ASSERT_EQ(::fstat(::fileno(writer.get()), &held), 0);
+
+    agentc::runtime::SessionStateStore store(app.string(), "state");
+    std::string error;
+    for (const auto* prompt : {"first", "second"}) {
+        auto root = agentc::runtime::make_default_agent_root(prompt, "mock", "mock-model");
+        ASSERT_TRUE(store.saveRoot(agentc::fromJson(root.dump()), &error)) << error;
+        ASSERT_TRUE(fs::exists(app / "state/roots.bin"));
+        for (const auto& [path, bytes] : siblings) {
+            std::ifstream in(path);
+            EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), bytes) << path;
+        }
+        File other(std::fopen(lock.c_str(), "r+"), std::fclose);
+        ASSERT_TRUE(other);
+        struct stat current{};
+        ASSERT_EQ(::fstat(::fileno(other.get()), &current), 0);
+        EXPECT_EQ(current.st_ino, held.st_ino);
+        EXPECT_EQ(::flock(::fileno(other.get()), LOCK_EX | LOCK_NB), -1);
+        EXPECT_EQ(errno, EWOULDBLOCK);
+    }
+    CPtr<agentc::ListreeValue> restored;
+    ASSERT_TRUE(store.loadRoot(restored, nullptr, nullptr, &error)) << error;
+    EXPECT_EQ(nlohmann::json::parse(agentc::toJson(restored))["conversation"]["system_prompt"], "second");
+    fs::remove_all(hub);
 }
 
 TEST(SessionStateStoreTest, IsolatesNamedSessionsInSeparateSubdirectories) {

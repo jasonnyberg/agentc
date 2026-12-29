@@ -1,0 +1,20 @@
+# The root declares the services, their initial data and the only route.
+[{
+  "services": [
+    {"id":"echo", "entry":"echo.edict", "input":{"prefix":"ack"}},
+    {"id":"requester", "entry":"requester.edict", "input":{"first":"red","second":"blue"}}
+  ],
+  "routes": [{"from":"requester", "to":"echo", "op":"echo", "reply":true}]
+}] from_json! @topology
+
+[ {"action":"start"} ] @on.ready
+
+[
+    {"requester":"yes"} overlay.new! event.from overlay.has! test &
+        {"action":"stop"} @out
+        event.payload @out.payload
+        out
+    | {"action":"fail","payload":"unexpected_completion"}
+] @on.complete
+
+[ {"action":"fail","payload":"service_exit"} ] @on.exit

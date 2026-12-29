@@ -1,0 +1,43 @@
+#include "../hub_transport.h"
+#include <gtest/gtest.h>
+#include <sys/socket.h>
+
+namespace agentc::edict::hub {
+TEST(HubTransportTest, PreservesOriginAndBoundsInlinePayload) {
+    root1::MailboxDescriptor d;
+    d.correlationId = 713;
+    const auto room = root1::kMailboxInlineBytes - 10 - 3 - 4;
+    EXPECT_FALSE(encodeMessage(d, 123, "one", "echo", std::string(room + 1, 'x'), false));
+    ASSERT_TRUE(encodeMessage(d, 123, "one", "echo", std::string(room, 'x'), false));
+    auto event = decodeMessage(d);
+    EXPECT_EQ(event.at("from"), "one");
+    EXPECT_EQ(event.at("participant"), "123");
+    EXPECT_EQ(event.at("op"), "echo");
+    EXPECT_EQ(event.at("kind"), "message");
+    EXPECT_EQ(event.at("payload"), std::string(room, 'x'));
+    EXPECT_EQ(event.at("correlation"), "713");
+    d.inlineBytes[8] = static_cast<char>(255);
+    EXPECT_THROW(decodeMessage(d), std::runtime_error);
+    d.inlineSize = 2;
+    EXPECT_THROW(decodeMessage(d), std::runtime_error);
+}
+
+TEST(HubTransportTest, OldIncarnationAndEpochFailClosed) {
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);
+    Fd a(pair[0]), b(pair[1]);
+    Channel receiver{a.get(), 2, 7};
+    Channel sender{b.get(), 2, 6};
+    sender.send({{"kind", "stop"}});
+    EXPECT_THROW(receiver.receive(), std::runtime_error);
+    sender.incarnation = 7;
+    sender.epoch = 1;
+    sender.send({{"kind", "start"}});
+    EXPECT_THROW(receiver.receive(), std::runtime_error);
+    sender.epoch = 2;
+    sender.send({{"kind", "ready"}}, {b.get()});
+    EXPECT_THROW(receiver.receive(), std::runtime_error);
+    sender.send({{"kind", "ready"}});
+    EXPECT_EQ(receiver.receive().at("kind"), "ready");
+}
+} // namespace agentc::edict::hub

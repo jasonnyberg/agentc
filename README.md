@@ -423,6 +423,7 @@ AgentC is usable today as an experimental local runtime with these working surfa
 - Intern worker substrate: `intern_run!` (blocking), `intern_start!`/`intern_sync!`/`intern_cancel!` (async), with quality contracts and backpressure.
 - Process-isolated workers: thread, fork, and fork/exec backends with independently mounted static declaration images.
 - Root1 eventfd/epoll resource broker with mailbox descriptors, `await!`, and scheduler persistence.
+- Root-managed Linux services: `./build/edict/edict --hub "$(mktemp -d)" demo/hub/root.edict` starts two long-lived Edict processes, routes two requests and their replies through mapped inboxes, then reaps both. See [the hub demo](demo/hub/README.md) for the service contract and limits. This is distinct from a one-shot intern or a shared `--session`.
 - Composite demos: `demo_composite_speculation_logic_ffi`, `demo_overlay_dictionary`, `demo_cognitive_core_validation`.
 
 Maturity notes:
