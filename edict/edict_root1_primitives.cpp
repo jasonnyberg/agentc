@@ -420,6 +420,9 @@ CPtr<agentc::ListreeValue> acquireResource(CPtr<agentc::ListreeValue> participan
             return envelope("error", false, "invalid_acquire", "Root1 acquire requires a participant and resource handle");
         }
         const auto status = broker().acquireOrQueue(entry->key, *entry->state, participant);
+        if (status == agentc::root1::AcquireStatus::WouldBlock) {
+            return envelope("would_block", false, "would_block", "Drain the mailbox before requesting a grant");
+        }
         auto value = envelope(status == agentc::root1::AcquireStatus::InvalidParticipant ? "error" :
                                   (status == agentc::root1::AcquireStatus::Acquired ? "acquired" : "queued"),
                               status != agentc::root1::AcquireStatus::InvalidParticipant,

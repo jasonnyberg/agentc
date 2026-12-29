@@ -49,6 +49,24 @@ int main(int argc, char** argv) try {
         }
         sendPacket(socket, response);
     }
+    // The final batch is a saturated recovery handoff. No broker object,
+    // pointer or resource state crosses exec; return the actual token read.
+    std::vector<int> extra;
+    if (poll(&command, 1, 5000) != 1 || receivePacket(socket, extra) != "grant" || !extra.empty()) return 9;
+    pollfd doorbell{bell, POLLIN, 0};
+    eventfd_t wakes = 0;
+    if (poll(&doorbell, 1, 1000) != 1 || eventfd_read(bell, &wakes) != 0) return 10;
+    MailboxDescriptor d;
+    for (size_t i = 0; i < kMailboxRingCapacity - 2; ++i) {
+        if (!slot->mailbox.tryPop(d) || d.eventKind != MailboxEventKind::Message || d.sequence != i) return 11;
+    }
+    const ResourceKey key{1, 2, 3, 4, 5, 6};
+    if (!slot->mailbox.tryPop(d) || d.eventKind != MailboxEventKind::OwnerDied || !(d.resource == key)) return 12;
+    const auto owner = d.correlationId;
+    const auto sequence = d.sequence;
+    if (!slot->mailbox.tryPop(d) || d.eventKind != MailboxEventKind::OwnershipGranted || !(d.resource == key) ||
+        !d.grantToken || d.sequence != sequence || !slot->mailbox.empty()) return 13;
+    sendPacket(socket, std::to_string(owner) + ":" + std::to_string(d.grantToken));
     close(bell);
     close(socket);
     return 0;

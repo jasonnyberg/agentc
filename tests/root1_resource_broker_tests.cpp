@@ -305,6 +305,260 @@ TEST(Root1ResourceBrokerTest, BrokerCanUseMappedResourceStateForContendedGrant) 
 #endif
 }
 
+#if defined(__linux__)
+TEST(Root1ResourceBrokerTest, UnregisteredParticipantCannotTakeFreeResource) {
+    Root1ResourceBroker broker;
+    ResourceState first, second;
+    EXPECT_FALSE(broker.tryAcquire(first, 42));
+    EXPECT_EQ(broker.acquireOrQueue({1, 2, 3, 4, 5, 6}, second, 42), AcquireStatus::InvalidParticipant);
+    EXPECT_FALSE(first.isOwned());
+    EXPECT_FALSE(second.isOwned());
+}
+
+TEST(Root1ResourceBrokerTest, HandoffRevokesOldLeaseEvenAfterReacquisition) {
+    Root1ResourceBroker broker;
+    const auto owner = broker.registerParticipant();
+    const auto waiter = broker.registerParticipant();
+    ResourceKey key{1, 2, 3, 4, 5, 6};
+    ResourceState state;
+    ASSERT_TRUE(broker.tryAcquire(state, owner));
+    ASSERT_TRUE(broker.registerLease(key, state, owner, 10));
+    ASSERT_EQ(broker.acquireOrQueue(key, state, waiter), AcquireStatus::Queued);
+    ASSERT_TRUE(broker.release(key, state, owner));
+    ASSERT_TRUE(broker.release(key, state, waiter));
+    ASSERT_TRUE(broker.tryAcquire(state, owner));
+    EXPECT_FALSE(broker.renewLease(key, owner, 20));
+    EXPECT_TRUE(broker.recoverExpiredLeases(20).empty());
+    EXPECT_EQ(state.owner(), owner);
+}
+
+TEST(Root1ResourceBrokerTest, LeaseAndQueueRejectMismatchedResourceKeys) {
+    Root1ResourceBroker broker;
+    const auto owner = broker.registerParticipant();
+    const auto waiter = broker.registerParticipant();
+    ResourceState state, second;
+    const ResourceKey key{1, 2, 3, 4, 5, 6}, stale{1, 2, 3, 4, 5, 5};
+    ASSERT_TRUE(broker.tryAcquire(state, owner));
+    ASSERT_TRUE(broker.tryAcquire(second, owner));
+    ASSERT_TRUE(broker.registerLease(key, state, owner, 10));
+    EXPECT_FALSE(broker.release(stale, state, owner));
+    ASSERT_EQ(state.owner(), owner);
+    EXPECT_FALSE(broker.registerLease(stale, state, owner, 10));
+    EXPECT_EQ(broker.acquireOrQueue(stale, state, waiter), AcquireStatus::InvalidParticipant);
+    ASSERT_EQ(broker.acquireOrQueue(key, state, waiter), AcquireStatus::Queued);
+    EXPECT_FALSE(broker.registerLease(key, second, owner, 20));
+    EXPECT_FALSE(broker.recoverAbandonedResource(stale, state, owner));
+    ASSERT_TRUE(broker.release(key, state, owner));
+    EXPECT_EQ(state.owner(), waiter);
+    EXPECT_TRUE(broker.release(key, state, waiter));
+}
+
+TEST(Root1ResourceBrokerTest, ContendedHandoffsReserveDescriptorCapacity) {
+    for (bool abandoned : {false, true}) {
+        Root1ResourceBroker broker;
+        const auto owner = broker.registerParticipant();
+        const auto waiter = broker.registerParticipant();
+        ResourceState state;
+        ResourceKey key{1, 2, 3, 4, 5, 6};
+        ASSERT_TRUE(broker.tryAcquire(state, owner));
+        ASSERT_EQ(broker.acquireOrQueue(key, state, waiter), AcquireStatus::Queued);
+        MailboxDescriptor data;
+        data.eventKind = MailboxEventKind::Message;
+        for (size_t i = 0; i < agentc::root1::kMailboxRingCapacity; ++i)
+            broker.sendMailboxDescriptor(waiter, data);
+        if (abandoned) ASSERT_TRUE(broker.recoverAbandonedResource(key, state, owner));
+        else ASSERT_TRUE(broker.release(key, state, owner));
+        ASSERT_EQ(state.owner(), waiter);
+        auto descriptors = broker.drainMailboxDescriptors(waiter);
+        ASSERT_GE(descriptors.size(), 2u);
+        EXPECT_EQ(descriptors.back().eventKind, MailboxEventKind::OwnershipGranted);
+        if (abandoned) {
+            EXPECT_EQ(descriptors[descriptors.size() - 2].eventKind, MailboxEventKind::OwnerDied);
+        }
+    }
+}
+
+TEST(Root1ResourceBrokerTest, RemoteGrantsRequireExactPermissionGenerationAndLiveToken) {
+    auto slab = CoordinationSlab::createAnonymousForTests();
+    ResourceState state, other;
+    Root1ResourceBroker broker;
+    const auto id = broker.registerRemoteParticipant(*slab);
+    const auto peer = broker.registerRemoteParticipant(*slab);
+    auto* slot = slab->findParticipantSlot(id);
+    const ResourceKey key{1, 2, 3, 4, 5, 6};
+    const ResourceKey stale{1, 2, 3, 4, 5, 5};
+    EXPECT_FALSE(broker.authorizeRemoteResource(id, {}, state));
+    ASSERT_TRUE(broker.authorizeRemoteResource(id, key, state));
+    EXPECT_FALSE(broker.authorizeRemoteResource(id, key, other));
+    EXPECT_FALSE(broker.tryAcquire(state, id));
+    EXPECT_EQ(broker.acquireOrQueue(key, state, peer), AcquireStatus::InvalidParticipant);
+    EXPECT_EQ(broker.acquireOrQueue(stale, state, id), AcquireStatus::InvalidParticipant);
+    EXPECT_EQ(broker.acquireOrQueue(key, other, id), AcquireStatus::InvalidParticipant);
+    EXPECT_FALSE(state.isOwned());
+    EXPECT_FALSE(other.isOwned());
+    MailboxDescriptor d;
+    for (size_t i = 0; i < slot->mailbox.capacity(); ++i) ASSERT_TRUE(broker.sendMailboxMessage(id, "busy"));
+    EXPECT_EQ(broker.acquireOrQueue(key, state, id), AcquireStatus::WouldBlock);
+    EXPECT_FALSE(state.isOwned());
+    while (slot->mailbox.tryPop(d)) {}
+    ASSERT_EQ(broker.acquireOrQueue(key, state, id), AcquireStatus::Acquired);
+    EXPECT_EQ(state.owner(), id);
+    EXPECT_FALSE(state.isContended());
+    ASSERT_TRUE(slot->mailbox.tryPop(d));
+    const auto first = d.grantToken;
+    ASSERT_TRUE(broker.hasRemoteGrant(key, id, first));
+    EXPECT_FALSE(broker.hasRemoteGrant(key, peer, first));
+    EXPECT_FALSE(broker.sendMailboxDescriptor(id, d));
+    EXPECT_EQ(broker.acquireOrQueue(key, state, id), AcquireStatus::Acquired);
+    EXPECT_TRUE(slot->mailbox.empty());
+    EXPECT_FALSE(broker.release(stale, state, id, first));
+    EXPECT_FALSE(broker.renewLease(key, id, 10));
+    ASSERT_TRUE(broker.renewLease(key, id, 10, first));
+    EXPECT_EQ(broker.heartbeatParticipant(id, 99), 0u);
+    EXPECT_TRUE(broker.recoverExpiredLeases(9).empty());
+    ASSERT_EQ(broker.recoverExpiredLeases(10), std::vector<ResourceKey>{key});
+    ASSERT_EQ(broker.acquireOrQueue(key, state, id), AcquireStatus::Acquired);
+    ASSERT_TRUE(slot->mailbox.tryPop(d));
+    EXPECT_NE(first, d.grantToken);
+    EXPECT_FALSE(broker.renewLease(key, id, 20, first));
+    EXPECT_FALSE(broker.release(key, state, id, first));
+    EXPECT_FALSE(broker.hasRemoteGrant(key, id, first));
+    ++slot->generation;
+    EXPECT_FALSE(broker.hasRemoteGrant(key, id, d.grantToken));
+    EXPECT_FALSE(broker.release(key, state, id, d.grantToken));
+    EXPECT_FALSE(broker.sendMailboxMessage(id, "stale"));
+    EXPECT_EQ(broker.acquireOrQueue(key, state, id), AcquireStatus::InvalidParticipant);
+    broker.detachRemoteParticipant(id);
+    EXPECT_FALSE(state.isOwned());
+    EXPECT_FALSE(broker.authorizeRemoteResource(id, key, state));
+    broker.detachRemoteParticipant(peer);
+}
+
+TEST(Root1ResourceBrokerTest, RemoteDetachCancelsWaitsAndRecoversOwnersInOrder) {
+    auto slab = CoordinationSlab::createAnonymousForTests();
+    ResourceState first, second;
+    Root1ResourceBroker broker;
+    const ResourceKey a{1, 2, 3, 4, 5, 6}, b{2, 2, 3, 4, 5, 6};
+    const auto owner = broker.registerRemoteParticipant(*slab);
+    const auto dead = broker.registerRemoteParticipant(*slab);
+    const auto survivor = broker.registerRemoteParticipant(*slab);
+    const auto local = broker.registerParticipant();
+    for (auto id : {owner, dead, survivor}) ASSERT_TRUE(broker.authorizeRemoteResource(id, a, first));
+    ASSERT_TRUE(broker.authorizeRemoteResource(dead, b, second));
+    ASSERT_TRUE(broker.tryAcquire(second, local));
+    ASSERT_EQ(broker.acquireOrQueue(a, first, owner), AcquireStatus::Acquired);
+    ASSERT_EQ(broker.acquireOrQueue(a, first, dead), AcquireStatus::Queued);
+    ASSERT_EQ(broker.acquireOrQueue(b, second, dead), AcquireStatus::Queued);
+    ASSERT_EQ(broker.acquireOrQueue(a, first, survivor), AcquireStatus::Queued);
+    ASSERT_EQ(broker.acquireOrQueue(a, first, local), AcquireStatus::Queued);
+    EXPECT_EQ(first.owner(), owner);
+    EXPECT_TRUE(first.isContended());
+    broker.detachRemoteParticipant(dead);
+    EXPECT_FALSE(second.isContended());
+    EXPECT_TRUE(broker.release(b, second, local));
+    const auto replacement = broker.registerRemoteParticipant(*slab);
+    EXPECT_EQ(broker.acquireOrQueue(a, first, replacement), AcquireStatus::InvalidParticipant);
+    broker.detachRemoteParticipant(owner);
+    EXPECT_EQ(first.owner(), survivor);
+    EXPECT_TRUE(first.isContended());
+    EXPECT_TRUE(slab->findParticipantSlot(replacement)->mailbox.empty());
+    auto& ring = slab->findParticipantSlot(survivor)->mailbox;
+    MailboxDescriptor d;
+    ASSERT_TRUE(ring.tryPop(d));
+    EXPECT_EQ(d.eventKind, MailboxEventKind::OwnerDied);
+    EXPECT_EQ(d.correlationId, owner);
+    ASSERT_TRUE(ring.tryPop(d));
+    EXPECT_EQ(d.eventKind, MailboxEventKind::OwnershipGranted);
+    EXPECT_TRUE(broker.release(a, first, survivor, d.grantToken));
+    EXPECT_EQ(first.owner(), local);
+    EXPECT_FALSE(first.isContended());
+    EXPECT_TRUE(broker.release(a, first, local));
+    broker.detachRemoteParticipant(survivor);
+    broker.detachRemoteParticipant(replacement);
+}
+
+TEST(Root1ResourceBrokerTest, RemoteOwnerTagCannotAliasReconstructedLocalParticipant) {
+    auto slab = CoordinationSlab::createAnonymousForTests();
+    Root1ResourceBroker broker;
+    ResourceState state;
+    const ResourceKey key{1, 2, 3, 4, 5, 6};
+    const auto remote = broker.registerRemoteParticipant(*slab);
+    const auto serial = remote & ~(1ull << 63);
+    ASSERT_NE(slab->allocateParticipantSlot(serial), nullptr);
+    ASSERT_TRUE(broker.reconstructParticipantFromSlab(*slab, serial));
+    ASSERT_TRUE(broker.authorizeRemoteResource(remote, key, state));
+    ASSERT_EQ(broker.acquireOrQueue(key, state, remote), AcquireStatus::Acquired);
+    const auto encoded = state.raw();
+    ASSERT_NE(encoded, serial);
+    ASSERT_NE(slab->allocateParticipantSlot(encoded), nullptr);
+    EXPECT_FALSE(broker.reconstructParticipantFromSlab(*slab, encoded));
+    EXPECT_FALSE(broker.release(key, state, serial));
+    EXPECT_FALSE(broker.release(key, state, encoded));
+    EXPECT_EQ(state.owner(), remote);
+    broker.detachRemoteParticipant(remote);
+    EXPECT_FALSE(state.isOwned());
+}
+
+TEST(Root1ResourceBrokerTest, RemoteGrantCannotDisappear) {
+    for (bool abandoned : {false, true}) {
+        auto slab = CoordinationSlab::createAnonymousForTests();
+        ResourceState state;
+        Root1ResourceBroker broker;
+        const auto owner = broker.registerParticipant();
+        const auto waiter = broker.registerRemoteParticipant(*slab);
+        ResourceKey key{1, 2, 3, 4, 5, 6};
+        auto& ring = slab->findParticipantSlot(waiter)->mailbox;
+        ASSERT_TRUE(broker.authorizeRemoteResource(waiter, key, state));
+        ASSERT_TRUE(broker.tryAcquire(state, owner));
+        ASSERT_TRUE(broker.registerLease(key, state, owner, 10));
+        for (size_t i = 0; i < ring.capacity(); ++i) ASSERT_TRUE(broker.sendMailboxMessage(waiter, "busy"));
+        EXPECT_EQ(broker.acquireOrQueue(key, state, waiter), AcquireStatus::WouldBlock);
+        EXPECT_FALSE(state.isContended());
+        MailboxDescriptor d;
+        ASSERT_TRUE(ring.tryPop(d));
+        EXPECT_EQ(broker.acquireOrQueue(key, state, waiter), AcquireStatus::WouldBlock);
+        ASSERT_TRUE(ring.tryPop(d));
+        ASSERT_EQ(broker.acquireOrQueue(key, state, waiter), AcquireStatus::Queued);
+        EXPECT_EQ(broker.acquireOrQueue(key, state, waiter), AcquireStatus::Queued);
+        EXPECT_FALSE(broker.sendMailboxMessage(waiter, "would steal grant"));
+        eventfd_t wakes;
+        ASSERT_EQ(eventfd_read(broker.participantEventFd(waiter), &wakes), 0);
+        if (abandoned) {
+            ASSERT_EQ(broker.recoverExpiredLeases(10), std::vector<ResourceKey>{key});
+        } else {
+            ASSERT_TRUE(broker.release(key, state, owner));
+        }
+        EXPECT_FALSE(broker.renewLease(key, owner, 20));
+        EXPECT_EQ(state.owner(), waiter);
+        EXPECT_FALSE(state.isContended());
+        ASSERT_EQ(eventfd_read(broker.participantEventFd(waiter), &wakes), 0);
+        EXPECT_GT(wakes, 0u);
+        for (size_t i = 2; i < ring.capacity(); ++i) {
+            ASSERT_TRUE(ring.tryPop(d));
+            EXPECT_EQ(d.eventKind, MailboxEventKind::Message);
+        }
+        if (abandoned) {
+            ASSERT_TRUE(ring.tryPop(d));
+            EXPECT_EQ(d.eventKind, MailboxEventKind::OwnerDied);
+            EXPECT_EQ(d.correlationId, owner);
+            EXPECT_EQ(d.resource, key);
+        }
+        ASSERT_TRUE(ring.tryPop(d));
+        EXPECT_TRUE(ring.empty());
+        EXPECT_EQ(d.eventKind, MailboxEventKind::OwnershipGranted);
+        EXPECT_EQ(d.resource, key);
+        EXPECT_NE(d.grantToken, 0u);
+        EXPECT_TRUE(broker.hasRemoteGrant(key, waiter, d.grantToken));
+        EXPECT_FALSE(broker.release(key, state, waiter));
+        EXPECT_FALSE(broker.release(key, state, waiter, d.grantToken + 1));
+        ASSERT_TRUE(broker.release(key, state, waiter, d.grantToken));
+        EXPECT_FALSE(broker.hasRemoteGrant(key, waiter, d.grantToken));
+        EXPECT_FALSE(state.isOwned());
+        broker.detachRemoteParticipant(waiter);
+    }
+}
+#endif
+
 TEST(Root1ResourceBrokerTest, GrantsContendedResourceThroughParticipantEventfd) {
 #if !defined(__linux__)
     GTEST_SKIP() << "Root1ResourceBroker prototype requires Linux eventfd/epoll";

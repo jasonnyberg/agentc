@@ -24,6 +24,7 @@
 
 #include "../edict_compiler.h"
 #include "../edict_vm.h"
+#include "../../core/root1_resource_broker.h"
 #include "../../listree/listree.h"
 
 using agentc::ListreeValue;
@@ -128,6 +129,29 @@ std::string root1Prelude() {
 }
 
 } // namespace
+
+TEST(Root1PrimitiveModuleTest, FullMailboxDoesNotPromiseAQueuedGrant) {
+    auto root = agentc::createNullValue();
+    EdictVM vm(root);
+    EdictCompiler compiler;
+    auto source = root1Prelude() +
+        "root1.participant_register! @owner root1.participant_register! @waiter "
+        "{} root1.resource_create! @handle owner handle.resource root1.resource_acquire! @held "
+        "{\"kind\":\"progress\",\"payload\":\"pending\"} @message ";
+    for (size_t i = 0; i < agentc::root1::kMailboxRingCapacity; ++i)
+        source += "waiter message root1.mailbox_send! / ";
+    source += "waiter handle.resource root1.resource_acquire! @blocked "
+              "waiter root1.mailbox_drain! @batch "
+              "waiter handle.resource root1.resource_acquire! @retry "
+              "owner handle.resource root1.resource_release! @released "
+              "waiter root1.mailbox_drain! @grants";
+    ASSERT_FALSE(vm.execute(compiler.compile(source)) & VM_ERROR) << vm.getError();
+    EXPECT_EQ(textValue(namedValue(namedValue(root, "blocked"), "state")), "would_block");
+    EXPECT_EQ(listCount(namedValue(root, "batch")), agentc::root1::kMailboxRingCapacity);
+    EXPECT_EQ(textValue(namedValue(namedValue(root, "retry"), "state")), "queued");
+    EXPECT_EQ(listCount(namedValue(root, "grants")), 1u);
+    EXPECT_TRUE(listFindKind(namedValue(root, "grants"), "ownership_granted"));
+}
 
 TEST(Root1PrimitiveModuleTest, ModuleBackedParticipantMailboxPrimitives) {
     auto root = agentc::createNullValue();

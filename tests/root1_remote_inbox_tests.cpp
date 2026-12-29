@@ -111,6 +111,32 @@ TEST(Root1ResourceBrokerTest, RemoteInboxSurvivesExecAndLocalPoll) {
         EXPECT_TRUE(received.empty());
         EXPECT_TRUE(slab->findParticipantSlot(id)->mailbox.empty());
     }
+    // Trigger owner recovery before allowing the independent reader to
+    // drain the full batch. Its grant is live until the child is detached.
+    ResourceState state;
+    const ResourceKey key{1, 2, 3, 4, 5, 6};
+    ASSERT_TRUE(broker.tryAcquire(state, local));
+    ASSERT_TRUE(broker.registerLease(key, state, local, 10));
+    ASSERT_TRUE(broker.authorizeRemoteResource(id, key, state));
+    ASSERT_EQ(broker.acquireOrQueue(key, state, id), AcquireStatus::Queued);
+    for (size_t i = 0; i < kMailboxRingCapacity - 2; ++i) {
+        ASSERT_TRUE(broker.sendMailboxMessage(id, "busy", i));
+    }
+    EXPECT_FALSE(broker.sendMailboxMessage(id, "overflow"));
+    ASSERT_EQ(broker.recoverParticipantLeases(local), std::vector<ResourceKey>{key});
+    EXPECT_TRUE(slab->findParticipantSlot(id)->mailbox.full());
+    EXPECT_TRUE(broker.pollReadyParticipants(0).empty());
+    sendPacket(pair.ends[0], "grant");
+    pollfd reply{pair.ends[0], POLLIN, 0};
+    ASSERT_EQ(poll(&reply, 1, 5000), 1);
+    std::vector<int> received;
+    const auto response = receivePacket(pair.ends[0], received);
+    ASSERT_TRUE(received.empty());
+    const auto prefix = std::to_string(local) + ":";
+    ASSERT_EQ(response.substr(0, prefix.size()), prefix);
+    const auto token = std::stoull(response.substr(prefix.size()));
+    EXPECT_TRUE(broker.hasRemoteGrant(key, id, token));
+    ASSERT_EQ(broker.acquireOrQueue(key, state, local), AcquireStatus::Queued);
     int status = 0;
     ASSERT_EQ(waitpid(pid, &status, 0), pid);
     reap.child = -1;
@@ -119,6 +145,13 @@ TEST(Root1ResourceBrokerTest, RemoteInboxSurvivesExecAndLocalPoll) {
     broker.detachRemoteParticipant(stalled);
     broker.detachRemoteParticipant(id);
     EXPECT_EQ(slab->findParticipantSlot(id), nullptr);
+    EXPECT_FALSE(broker.hasRemoteGrant(key, id, token));
+    EXPECT_EQ(state.owner(), local);
+    auto descriptors = broker.drainMailboxDescriptors(local);
+    ASSERT_GE(descriptors.size(), 2u);
+    EXPECT_EQ(descriptors[descriptors.size() - 2].correlationId, id);
+    EXPECT_EQ(descriptors.back().eventKind, MailboxEventKind::OwnershipGranted);
+    EXPECT_TRUE(broker.release(key, state, local));
 }
 
 TEST(Root1RemoteInboxTest, DetachReclaimsOnlyRemoteSlotsAndFds) {
@@ -154,7 +187,7 @@ TEST(Root1RemoteInboxTest, DetachReclaimsOnlyRemoteSlotsAndFds) {
     EXPECT_EQ(openFdCount(), before);
 }
 
-TEST(Root1RemoteInboxTest, RemoteCannotOwnResourcesOrPublications) {
+TEST(Root1RemoteInboxTest, InboxAloneCannotOwnResourcesOrPublications) {
     auto slab = CoordinationSlab::createAnonymousForTests();
     Root1ResourceBroker broker;
     const auto id = broker.registerRemoteParticipant(*slab);
@@ -194,6 +227,60 @@ TEST(Root1RemoteInboxTest, SaturatedDoorbellIsSignalledButPermanentFailureThrows
     EXPECT_THROW(broker.sendMailboxDescriptor(id, message), std::runtime_error);
     EXPECT_EQ(slab->findParticipantSlot(id)->mailbox.approximateSize(), 2u);
     broker.detachRemoteParticipant(id);
+}
+
+TEST(Root1RemoteInboxTest, FailedGrantNotificationFencesRecipientUntilDetach) {
+    auto slab = CoordinationSlab::createAnonymousForTests();
+    Root1ResourceBroker broker;
+    ResourceState state;
+    const ResourceKey key{1, 2, 3, 4, 5, 6};
+    const auto local = broker.registerParticipant();
+    const auto remote = broker.registerRemoteParticipant(*slab);
+    ASSERT_TRUE(broker.authorizeRemoteResource(remote, key, state));
+    ASSERT_TRUE(broker.tryAcquire(state, local));
+    ASSERT_EQ(broker.acquireOrQueue(key, state, remote), AcquireStatus::Queued);
+    Fd readOnly{open("/dev/null", O_RDONLY | O_CLOEXEC)};
+    const int bell = broker.participantEventFd(remote);
+    ASSERT_EQ(dup3(readOnly.fd, bell, O_CLOEXEC), bell);
+    EXPECT_THROW(broker.release(key, state, local), std::runtime_error);
+    EXPECT_FALSE(broker.release(key, state, local));
+    auto& ring = slab->findParticipantSlot(remote)->mailbox;
+    MailboxDescriptor grant;
+    ASSERT_TRUE(ring.tryPop(grant));
+    EXPECT_TRUE(ring.empty());
+    EXPECT_EQ(grant.eventKind, MailboxEventKind::OwnershipGranted);
+    EXPECT_FALSE(broker.hasParticipant(remote));
+    EXPECT_FALSE(broker.hasRemoteGrant(key, remote, grant.grantToken));
+    EXPECT_EQ(broker.acquireOrQueue(key, state, remote), AcquireStatus::InvalidParticipant);
+    EXPECT_EQ(state.owner(), remote); // quarantine, not immediate reassignment
+    broker.detachRemoteParticipant(remote);
+    EXPECT_FALSE(state.isOwned());
+}
+
+TEST(Root1RemoteInboxTest, DetachFinishesCleanupIfSuccessorWakeFails) {
+    auto slab = CoordinationSlab::createAnonymousForTests();
+    ResourceState first, second;
+    Root1ResourceBroker broker;
+    const ResourceKey a{1, 2, 3, 4, 5, 6}, b{2, 2, 3, 4, 5, 6};
+    const auto owner = broker.registerRemoteParticipant(*slab);
+    const auto waiter = broker.registerRemoteParticipant(*slab);
+    ASSERT_TRUE(broker.authorizeRemoteResource(owner, a, first));
+    ASSERT_TRUE(broker.authorizeRemoteResource(owner, b, second));
+    ASSERT_TRUE(broker.authorizeRemoteResource(waiter, a, first));
+    ASSERT_EQ(broker.acquireOrQueue(a, first, owner), AcquireStatus::Acquired);
+    ASSERT_EQ(broker.acquireOrQueue(b, second, owner), AcquireStatus::Acquired);
+    ASSERT_EQ(broker.acquireOrQueue(a, first, waiter), AcquireStatus::Queued);
+    Fd readOnly{open("/dev/null", O_RDONLY | O_CLOEXEC)};
+    const int bell = broker.participantEventFd(waiter);
+    ASSERT_EQ(dup3(readOnly.fd, bell, O_CLOEXEC), bell);
+    EXPECT_THROW(broker.detachRemoteParticipant(owner), std::runtime_error);
+    EXPECT_FALSE(broker.hasParticipant(owner));
+    EXPECT_EQ(slab->findParticipantSlot(owner), nullptr);
+    EXPECT_FALSE(second.isOwned());
+    EXPECT_EQ(first.owner(), waiter);
+    EXPECT_FALSE(broker.hasParticipant(waiter));
+    broker.detachRemoteParticipant(waiter);
+    EXPECT_FALSE(first.isOwned());
 }
 
 TEST(Root1RemoteInboxTest, FdMappingBorrowsAndChecksExactSizeAccessAndLayout) {

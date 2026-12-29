@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <new>
@@ -308,8 +309,13 @@ uint64_t ResourceState::raw() const {
     return word_.load(std::memory_order_acquire);
 }
 
+uint64_t ResourceState::encodeOwner(ParticipantId participant) {
+    return (participant & kContendedBit) ? (participant ^ kContendedBit) | kRemoteOwnerBit : participant;
+}
+
 ParticipantId ResourceState::owner() const {
-    return raw() & kOwnerMask;
+    const auto encoded = raw() & kOwnerMask;
+    return (encoded & kRemoteOwnerBit) ? (encoded ^ kRemoteOwnerBit) | kContendedBit : encoded;
 }
 
 bool ResourceState::isOwned() const {
@@ -566,7 +572,8 @@ bool Root1ResourceBroker::available() const {
 ParticipantId Root1ResourceBroker::registerParticipant() {
 #if defined(__linux__)
     std::lock_guard<std::mutex> lock(mutex_);
-    if (nextParticipant_ >= kRemoteBit) throw std::runtime_error("Root1ResourceBroker: participant IDs exhausted");
+    if (nextParticipant_ >= ResourceState::kRemoteOwnerBit)
+        throw std::runtime_error("Root1ResourceBroker: participant IDs exhausted");
     int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (fd < 0) {
         throw std::runtime_error("Root1ResourceBroker: eventfd failed");
@@ -596,7 +603,8 @@ ParticipantId Root1ResourceBroker::registerParticipant() {
 ParticipantId Root1ResourceBroker::registerParticipantOnSlab(CoordinationSlab& slab) {
 #if defined(__linux__)
     std::lock_guard<std::mutex> lock(mutex_);
-    if (nextParticipant_ >= kRemoteBit) throw std::runtime_error("Root1ResourceBroker: participant IDs exhausted");
+    if (nextParticipant_ >= ResourceState::kRemoteOwnerBit)
+        throw std::runtime_error("Root1ResourceBroker: participant IDs exhausted");
     int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (fd < 0) {
         throw std::runtime_error("Root1ResourceBroker: eventfd failed");
@@ -636,7 +644,8 @@ ParticipantId Root1ResourceBroker::registerRemoteParticipant(CoordinationSlab& s
     // Do not adopt an existing slot (it may still have a live reader).
     ParticipantId id;
     do {
-        if (nextParticipant_ >= kRemoteBit) throw std::runtime_error("Root1ResourceBroker: participant IDs exhausted");
+        if (nextParticipant_ >= ResourceState::kRemoteOwnerBit)
+            throw std::runtime_error("Root1ResourceBroker: participant IDs exhausted");
         id = kRemoteBit | nextParticipant_++;
     } while (slab.findParticipantSlot(id));
 
@@ -654,6 +663,7 @@ ParticipantId Root1ResourceBroker::registerRemoteParticipant(CoordinationSlab& s
         remoteInboxes_.erase(entry);
         throw std::runtime_error("Root1ResourceBroker: no coordination slab participant slots available");
     }
+    inbox.generation = inbox.slot->generation.load(std::memory_order_acquire);
     return id;
 #else
     (void)slab;
@@ -666,11 +676,16 @@ void Root1ResourceBroker::detachRemoteParticipant(ParticipantId participant) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto entry = remoteInboxes_.find(participant);
     if (entry == remoteInboxes_.end()) return;
+    removeWaiterLocked(participant);
     auto* slot = entry->second.slot;
+    const auto generation = entry->second.generation;
     close(entry->second.eventFd);
     remoteInboxes_.erase(entry);
     // Only the hub allocates slots. The child must already be reaped.
-    slot->participantId.compare_exchange_strong(participant, 0, std::memory_order_release);
+    if (slot->generation.load(std::memory_order_acquire) == generation)
+        slot->participantId.compare_exchange_strong(participant, 0, std::memory_order_release);
+    // Drop every reference to the reaped reader before waking any successor.
+    recoverParticipantLeasesLocked(participant, "remote participant detached");
 #else
     (void)participant;
 #endif
@@ -680,7 +695,7 @@ bool Root1ResourceBroker::reconstructParticipantFromSlab(CoordinationSlab& slab,
                                                          ParticipantId participant,
                                                          bool notifyPending) {
 #if defined(__linux__)
-    if (participant == 0 || (participant & kRemoteBit)) {
+    if (participant == 0 || participant >= ResourceState::kRemoteOwnerBit) {
         return false;
     }
 
@@ -748,14 +763,13 @@ std::vector<ParticipantId> Root1ResourceBroker::reconstructParticipantsFromSlab(
 
 bool Root1ResourceBroker::hasParticipant(ParticipantId participant) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return isValidParticipantLocked(participant) || remoteInboxes_.count(participant) != 0;
+    return isValidParticipantLocked(participant) || liveRemoteLocked(participant);
 }
 
 int Root1ResourceBroker::participantEventFd(ParticipantId participant) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (participant & kRemoteBit) {
-        auto it = remoteInboxes_.find(participant);
-        return it == remoteInboxes_.end() ? -1 : it->second.eventFd;
+        return liveRemoteLocked(participant) ? remoteInboxes_.at(participant).eventFd : -1;
     }
     auto it = participants_.find(participant);
     return it == participants_.end() ? -1 : it->second.eventFd;
@@ -801,89 +815,101 @@ bool Root1ResourceBroker::attachParticipantPid(ParticipantId participant, pid_t 
 #endif
 }
 
+bool Root1ResourceBroker::liveRemoteLocked(ParticipantId participant) const {
+    auto it = remoteInboxes_.find(participant);
+    return it != remoteInboxes_.end() && !it->second.fenced &&
+           it->second.slot->participantId.load(std::memory_order_acquire) == participant &&
+           it->second.slot->generation.load(std::memory_order_acquire) == it->second.generation;
+}
+
+void Root1ResourceBroker::notifyRemoteLocked(RemoteInbox& inbox) {
+#if defined(__linux__)
+    if (ringDoorbell(inbox.eventFd)) return;
+#endif
+    inbox.fenced = true;
+    throw std::runtime_error("Root1ResourceBroker: remote notification failed after enqueue");
+}
+
+bool Root1ResourceBroker::matchesResourceLocked(const ResourceKey& key, const ResourceState& state) const {
+    // A key mismatch must not release the word but strand its lease or waiters.
+    auto pending = waiters_.find(key);
+    if (pending == waiters_.end() ? state.isContended() : pending->second.state != &state) return false;
+    auto lease = leases_.find(key);
+    if (lease == leases_.end()) return !leaseKeys_.count(&state) && !(state.owner() & kRemoteBit);
+    return lease->second.state == &state && lease->second.owner == state.owner();
+}
+
+bool Root1ResourceBroker::authorizeRemoteResource(ParticipantId participant, const ResourceKey& key, ResourceState& state) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!liveRemoteLocked(participant) || !key.generation || !matchesResourceLocked(key, state)) return false;
+    auto& permissions = remoteInboxes_.at(participant).permissions;
+    return permissions.emplace(key, &state).first->second == &state;
+}
+
+bool Root1ResourceBroker::canAcquireLocked(const ResourceKey& key, ResourceState& state, ParticipantId participant) const {
+    if (!(participant & kRemoteBit)) return isValidParticipantLocked(participant);
+    if (!liveRemoteLocked(participant)) return false;
+    const auto& permissions = remoteInboxes_.at(participant).permissions;
+    auto it = permissions.find(key);
+    return it != permissions.end() && it->second == &state;
+}
+
+bool Root1ResourceBroker::hasRoomLocked(ParticipantId participant, size_t count) const {
+    const auto* ring = (participant & kRemoteBit) ? &remoteInboxes_.at(participant).slot->mailbox
+                                                 : participants_.at(participant).descriptorMailbox;
+    auto it = reserved_.find(participant);
+    if (it != reserved_.end()) count += it->second;
+    return count <= ring->capacity() && ring->approximateSize() <= ring->capacity() - count;
+}
+
 bool Root1ResourceBroker::tryAcquire(ResourceState& state, ParticipantId participant) const {
-    if (participant == 0 || (participant & kRemoteBit)) {
-        return false;
-    }
-    return tryAcquireUnlocked(state, participant);
+    std::lock_guard<std::mutex> lock(mutex_);
+    return isValidParticipantLocked(participant) && tryAcquireUnlocked(state, participant);
 }
 
 AcquireStatus Root1ResourceBroker::acquireOrQueue(const ResourceKey& key, ResourceState& state, ParticipantId participant) {
-    if (participant == 0 || (participant & kRemoteBit)) {
-        return AcquireStatus::InvalidParticipant;
-    }
-
-    if (tryAcquireUnlocked(state, participant)) {
-        return AcquireStatus::Acquired;
-    }
-
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!isValidParticipantLocked(participant)) {
+    if (!canAcquireLocked(key, state, participant) || !matchesResourceLocked(key, state)) {
         return AcquireStatus::InvalidParticipant;
     }
-
-    const uint64_t currentOwner = state.owner();
-    if (currentOwner == participant) {
+    const auto owner = state.owner();
+    if (owner == participant) return AcquireStatus::Acquired;
+    if (!owner && (participant & kRemoteBit)) {
+        if (!hasRoomLocked(participant, 1)) return AcquireStatus::WouldBlock;
+        grantLocked(key, state, participant, false, 0, {});
         return AcquireStatus::Acquired;
     }
-
-    if (tryAcquireUnlocked(state, participant)) {
-        return AcquireStatus::Acquired;
+    if (!owner && tryAcquireUnlocked(state, participant)) return AcquireStatus::Acquired;
+    auto pending = waiters_.find(key);
+    if (pending != waiters_.end()) {
+        const auto& queue = pending->second.participants;
+        if (std::find(queue.begin(), queue.end(), participant) != queue.end()) return AcquireStatus::Queued;
     }
-
+    if (!hasRoomLocked(participant, 2)) return AcquireStatus::WouldBlock;
+    auto& reserved = reserved_[participant];
     auto& queue = waiters_[key];
-    if (std::find(queue.begin(), queue.end(), participant) == queue.end()) {
-        queue.push_back(participant);
-    }
+    queue.state = &state;
+    queue.participants.push_back(participant);
+    reserved += 2;
     state.word_.fetch_or(ResourceState::kContendedBit, std::memory_order_acq_rel);
     return AcquireStatus::Queued;
 }
 
-bool Root1ResourceBroker::release(const ResourceKey& key, ResourceState& state, ParticipantId owner) {
-    if (owner == 0) {
-        return false;
-    }
-
+bool Root1ResourceBroker::hasRemoteGrant(const ResourceKey& key, ParticipantId owner, GrantToken token) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if ((state.word_.load(std::memory_order_acquire) & ResourceState::kOwnerMask) != owner) {
-        return false;
+    auto it = leases_.find(key);
+    return token && liveRemoteLocked(owner) && it != leases_.end() && it->second.owner == owner &&
+           it->second.token == token && it->second.state->owner() == owner;
+}
+
+bool Root1ResourceBroker::release(const ResourceKey& key, ResourceState& state, ParticipantId owner, GrantToken token) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!canAcquireLocked(key, state, owner)) return false;
+    if (owner & kRemoteBit) {
+        auto it = leases_.find(key);
+        if (!token || it == leases_.end() || it->second.token != token) return false;
     }
-
-    auto waiterIt = waiters_.find(key);
-    while (waiterIt != waiters_.end() && !waiterIt->second.empty()) {
-        ParticipantId next = waiterIt->second.front();
-        waiterIt->second.pop_front();
-        if (!isValidParticipantLocked(next)) {
-            continue;
-        }
-
-        const bool hasMoreWaiters = !waiterIt->second.empty();
-        const uint64_t nextState = (hasMoreWaiters ? ResourceState::kContendedBit : 0) | next;
-        state.word_.store(nextState, std::memory_order_release);
-
-        BrokerEvent event;
-        event.kind = BrokerEventKind::OwnershipGranted;
-        event.resource = key;
-        event.grantToken = nextGrantToken_++;
-        event.sequence = event.grantToken;
-
-        MailboxDescriptor descriptor;
-        descriptor.eventKind = MailboxEventKind::OwnershipGranted;
-        descriptor.payloadKind = MailboxPayloadKind::None;
-        descriptor.resource = key;
-        descriptor.grantToken = event.grantToken;
-        descriptor.sequence = event.sequence;
-        pushDescriptorLocked(next, descriptor);
-        pushEventLocked(next, std::move(event));
-        return true;
-    }
-
-    if (waiterIt != waiters_.end() && waiterIt->second.empty()) {
-        waiters_.erase(waiterIt);
-    }
-
-    state.word_.store(0, std::memory_order_release);
-    return true;
+    return handoffLocked(key, state, owner, false, {});
 }
 
 bool Root1ResourceBroker::recoverAbandonedResource(const ResourceKey& key,
@@ -891,7 +917,7 @@ bool Root1ResourceBroker::recoverAbandonedResource(const ResourceKey& key,
                                                    ParticipantId abandonedOwner,
                                                    std::string reason) {
     std::lock_guard<std::mutex> lock(mutex_);
-    return recoverAbandonedResourceLocked(key, state, abandonedOwner, reason);
+    return handoffLocked(key, state, abandonedOwner, true, reason);
 }
 
 bool Root1ResourceBroker::registerLease(const ResourceKey& key,
@@ -906,31 +932,29 @@ bool Root1ResourceBroker::registerLease(const ResourceKey& key,
     if (!isValidParticipantLocked(owner)) {
         return false;
     }
-    if ((state.word_.load(std::memory_order_acquire) & ResourceState::kOwnerMask) != owner) {
+    if (state.owner() != owner || !matchesResourceLocked(key, state)) {
         return false;
     }
 
-    LeaseRecord record;
-    record.state = &state;
-    record.owner = owner;
-    record.expiresAtTick = expiresAtTick;
-    leases_[key] = record;
+    leaseKeys_[&state] = key;
+    leases_[key] = {&state, owner, expiresAtTick, 0};
     return true;
 }
 
 bool Root1ResourceBroker::renewLease(const ResourceKey& key,
                                      ParticipantId owner,
-                                     uint64_t expiresAtTick) {
+                                     uint64_t expiresAtTick,
+                                     GrantToken token) {
     if (owner == 0) {
         return false;
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = leases_.find(key);
-    if (it == leases_.end() || !it->second.state || it->second.owner != owner) {
+    if (it == leases_.end() || !it->second.state || it->second.owner != owner || it->second.token != token) {
         return false;
     }
-    if ((it->second.state->word_.load(std::memory_order_acquire) & ResourceState::kOwnerMask) != owner) {
+    if (it->second.state->owner() != owner || !canAcquireLocked(key, *it->second.state, owner)) {
         return false;
     }
 
@@ -939,16 +963,13 @@ bool Root1ResourceBroker::renewLease(const ResourceKey& key,
 }
 
 size_t Root1ResourceBroker::heartbeatParticipant(ParticipantId owner, uint64_t expiresAtTick) {
-    if (owner == 0) {
-        return 0;
-    }
-
+    // A remote renewal needs the exact token, not just a participant ID.
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!isValidParticipantLocked(owner)) return 0;
     size_t renewed = 0;
     for (auto& entry : leases_) {
         auto& lease = entry.second;
-        if (lease.owner == owner && lease.state &&
-            (lease.state->word_.load(std::memory_order_acquire) & ResourceState::kOwnerMask) == owner) {
+        if (lease.owner == owner && lease.state && lease.state->owner() == owner) {
             lease.expiresAtTick = expiresAtTick;
             ++renewed;
         }
@@ -958,35 +979,15 @@ size_t Root1ResourceBroker::heartbeatParticipant(ParticipantId owner, uint64_t e
 
 std::vector<ResourceKey> Root1ResourceBroker::recoverExpiredLeases(uint64_t nowTick,
                                                                    std::string reason) {
-    struct ExpiredLease {
-        ResourceKey key;
-        ResourceState* state = nullptr;
-        ParticipantId owner = 0;
-    };
-
-    std::vector<ExpiredLease> expired;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto it = leases_.begin(); it != leases_.end();) {
-            if (it->second.expiresAtTick <= nowTick) {
-                expired.push_back({it->first, it->second.state, it->second.owner});
-                it = leases_.erase(it);
-            } else {
-                ++it;
-            }
-        }
+    // Do not unlock between expiry and transfer: the same participant could
+    // otherwise release, reacquire and lose its new lease to the stale expiry.
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<ResourceKey> expired;
+    for (const auto& [key, lease] : leases_) {
+        if (lease.expiresAtTick <= nowTick) expired.push_back(key);
     }
-
-    std::vector<ResourceKey> recovered;
-    for (const auto& lease : expired) {
-        if (lease.state && recoverAbandonedResource(lease.key,
-                                                    *lease.state,
-                                                    lease.owner,
-                                                    reason.empty() ? "resource lease expired" : reason)) {
-            recovered.push_back(lease.key);
-        }
-    }
-    return recovered;
+    if (reason.empty()) reason = "resource lease expired";
+    return recoverLeasesLocked(expired, reason);
 }
 
 std::vector<ResourceKey> Root1ResourceBroker::recoverParticipantLeases(ParticipantId owner,
@@ -1157,8 +1158,7 @@ bool Root1ResourceBroker::sendMailboxMessage(ParticipantId participant, std::str
     if (!isValidParticipantLocked(participant)) {
         return false;
     }
-    setInlinePayload(descriptor, payload);
-    pushDescriptorLocked(participant, descriptor);
+    if (!setInlinePayload(descriptor, payload) || !pushDescriptorLocked(participant, descriptor)) return false;
 
     BrokerEvent event;
     event.kind = BrokerEventKind::MailboxMessage;
@@ -1219,6 +1219,7 @@ std::vector<ParticipantId> Root1ResourceBroker::pollReadyParticipants(int timeou
         if (pidFdEvent) {
             if (!it->second.pidDeathReported) {
                 it->second.pidDeathReported = true;
+                removeWaiterLocked(participant);
                 if (it->second.pidFd >= 0) {
                     epoll_ctl(epollFd_, EPOLL_CTL_DEL, it->second.pidFd, nullptr);
                 }
@@ -1267,7 +1268,8 @@ std::vector<MailboxDescriptor> Root1ResourceBroker::drainMailboxDescriptors(Part
 }
 
 bool Root1ResourceBroker::isValidParticipantLocked(ParticipantId participant) const {
-    return participants_.find(participant) != participants_.end();
+    auto it = participants_.find(participant);
+    return it != participants_.end() && !it->second.pidDeathReported;
 }
 
 bool Root1ResourceBroker::notifyParticipantLocked(ParticipantId participant) const {
@@ -1296,7 +1298,7 @@ bool Root1ResourceBroker::pushDescriptorLocked(ParticipantId participant, const 
 #if defined(__linux__)
     if (participant & kRemoteBit) {
         auto remote = remoteInboxes_.find(participant);
-        if (remote == remoteInboxes_.end() || descriptor.eventKind != MailboxEventKind::Message ||
+        if (!liveRemoteLocked(participant) || descriptor.eventKind != MailboxEventKind::Message ||
             descriptor.inlineSize > kMailboxInlineBytes) {
             return false;
         }
@@ -1318,10 +1320,8 @@ bool Root1ResourceBroker::pushDescriptorLocked(ParticipantId participant, const 
             return false;
         }
         auto& inbox = remote->second;
-        if (!inbox.slot->mailbox.tryPush(descriptor)) return false;
-        if (!ringDoorbell(inbox.eventFd)) {
-            throw std::runtime_error("Root1ResourceBroker: remote notification failed after enqueue");
-        }
+        if (!hasRoomLocked(participant, 1) || !inbox.slot->mailbox.tryPush(descriptor)) return false;
+        notifyRemoteLocked(inbox);
         return true;
     }
 #endif
@@ -1329,7 +1329,7 @@ bool Root1ResourceBroker::pushDescriptorLocked(ParticipantId participant, const 
     if (it == participants_.end() || !it->second.descriptorMailbox) {
         return false;
     }
-    if (!it->second.descriptorMailbox->tryPush(descriptor)) {
+    if (!hasRoomLocked(participant, 1) || !it->second.descriptorMailbox->tryPush(descriptor)) {
         return false;
     }
     notifyParticipantLocked(participant);
@@ -1341,66 +1341,85 @@ bool Root1ResourceBroker::tryAcquireUnlocked(ResourceState& state, ParticipantId
     return state.word_.compare_exchange_strong(expected, participant, std::memory_order_acq_rel, std::memory_order_acquire);
 }
 
-bool Root1ResourceBroker::recoverAbandonedResourceLocked(const ResourceKey& key,
-                                                         ResourceState& state,
-                                                         ParticipantId abandonedOwner,
-                                                         const std::string& reason) {
-    if (abandonedOwner == 0) {
-        return false;
-    }
-    if ((state.word_.load(std::memory_order_acquire) & ResourceState::kOwnerMask) != abandonedOwner) {
-        return false;
-    }
-
-    auto waiterIt = waiters_.find(key);
-    while (waiterIt != waiters_.end() && !waiterIt->second.empty()) {
-        ParticipantId next = waiterIt->second.front();
-        waiterIt->second.pop_front();
-        if (!isValidParticipantLocked(next)) {
-            continue;
+void Root1ResourceBroker::removeWaiterLocked(ParticipantId participant) {
+    if (!reserved_.erase(participant)) return;
+    for (auto it = waiters_.begin(); it != waiters_.end();) {
+        auto& queue = it->second.participants;
+        queue.erase(std::remove(queue.begin(), queue.end(), participant), queue.end());
+        if (queue.empty()) {
+            it->second.state->word_.fetch_and(ResourceState::kOwnerMask, std::memory_order_acq_rel);
+            it = waiters_.erase(it);
+        } else {
+            ++it;
         }
+    }
+}
 
-        const bool hasMoreWaiters = !waiterIt->second.empty();
-        const uint64_t nextState = (hasMoreWaiters ? ResourceState::kContendedBit : 0) | next;
-        state.word_.store(nextState, std::memory_order_release);
+void Root1ResourceBroker::grantLocked(const ResourceKey& key, ResourceState& state, ParticipantId next,
+                                      bool contended, ParticipantId abandonedOwner, std::string_view reason) {
+    // Only Root1 produces descriptors. Ordinary sends cannot consume a
+    // waiter's reservation; a concurrent consumer can only increase space.
+    const bool remote = next & kRemoteBit;
+    auto* ring = remote ? &remoteInboxes_.at(next).slot->mailbox : participants_.at(next).descriptorMailbox;
+    MailboxDescriptor grant;
+    grant.eventKind = MailboxEventKind::OwnershipGranted;
+    grant.resource = key;
+    grant.grantToken = nextGrantToken_++;
+    grant.sequence = grant.grantToken;
+    if (remote) {
+        // Until the supervisor sets a deadline, detach still reclaims the grant.
+        leaseKeys_[&state] = key;
+        leases_[key] = {&state, next, UINT64_MAX, grant.grantToken};
+    } else {
+        leases_.erase(key);
+        leaseKeys_.erase(&state);
+    }
+    state.word_.store(ResourceState::encodeOwner(next) | (contended ? ResourceState::kContendedBit : 0),
+                      std::memory_order_release);
 
+    if (abandonedOwner) {
         MailboxDescriptor ownerDied;
         ownerDied.eventKind = MailboxEventKind::OwnerDied;
         ownerDied.resource = key;
         ownerDied.correlationId = abandonedOwner;
-        ownerDied.sequence = nextGrantToken_;
-        setInlinePayload(ownerDied, reason.empty() ? "resource owner abandoned" : reason);
-        pushDescriptorLocked(next, ownerDied);
-
-        BrokerEvent event;
-        event.kind = BrokerEventKind::OwnershipGranted;
-        event.resource = key;
-        event.grantToken = nextGrantToken_++;
-        event.sequence = event.grantToken;
-
-        MailboxDescriptor grant;
-        grant.eventKind = MailboxEventKind::OwnershipGranted;
-        grant.payloadKind = MailboxPayloadKind::None;
-        grant.resource = key;
-        grant.grantToken = event.grantToken;
-        grant.sequence = event.sequence;
-        pushDescriptorLocked(next, grant);
-        pushEventLocked(next, std::move(event));
-        leases_.erase(key);
-        return true;
+        ownerDied.sequence = grant.sequence;
+        if (reason.empty() || !setInlinePayload(ownerDied, reason)) setInlinePayload(ownerDied, "resource owner abandoned");
+        if (!ring->tryPush(ownerDied)) throw std::logic_error("Root1: lost reserved owner death slot");
     }
-
-    if (waiterIt != waiters_.end() && waiterIt->second.empty()) {
-        waiters_.erase(waiterIt);
+    if (!ring->tryPush(grant)) throw std::logic_error("Root1: lost reserved grant slot");
+    if (!remote) {
+        pushEventLocked(next, {BrokerEventKind::OwnershipGranted, key, grant.grantToken, grant.sequence, {}});
+        return;
     }
+    notifyRemoteLocked(remoteInboxes_.at(next));
+}
 
-    state.word_.store(0, std::memory_order_release);
+bool Root1ResourceBroker::handoffLocked(const ResourceKey& key, ResourceState& state, ParticipantId owner,
+                                       bool abandoned, std::string_view reason) {
+    if (!owner || state.owner() != owner || !matchesResourceLocked(key, state)) return false;
+    auto pending = waiters_.find(key);
+    if (pending != waiters_.end()) {
+        auto& queue = pending->second.participants;
+        while (!queue.empty()) {
+            const auto next = queue.front();
+            queue.pop_front();
+            if ((reserved_.at(next) -= 2) == 0) reserved_.erase(next);
+            if (!canAcquireLocked(key, state, next)) continue;
+            const bool more = !queue.empty();
+            if (!more) waiters_.erase(pending);
+            grantLocked(key, state, next, more, abandoned ? owner : 0, reason);
+            return true;
+        }
+        waiters_.erase(pending);
+    }
     leases_.erase(key);
+    leaseKeys_.erase(&state);
+    state.word_.store(0, std::memory_order_release);
     return true;
 }
 
 std::vector<ResourceKey> Root1ResourceBroker::recoverParticipantLeasesLocked(ParticipantId owner,
-                                                                             const std::string& reason) {
+                                                                             std::string_view reason) {
     std::vector<ResourceKey> ownedKeys;
     for (const auto& entry : leases_) {
         if (entry.second.owner == owner) {
@@ -1408,18 +1427,24 @@ std::vector<ResourceKey> Root1ResourceBroker::recoverParticipantLeasesLocked(Par
         }
     }
 
+    return recoverLeasesLocked(ownedKeys, reason);
+}
+
+std::vector<ResourceKey> Root1ResourceBroker::recoverLeasesLocked(const std::vector<ResourceKey>& keys,
+                                                                  std::string_view reason) {
     std::vector<ResourceKey> recovered;
-    for (const auto& key : ownedKeys) {
-        auto it = leases_.find(key);
-        if (it == leases_.end() || !it->second.state) {
-            continue;
-        }
-        ResourceState* state = it->second.state;
-        const ParticipantId leaseOwner = it->second.owner;
-        if (recoverAbandonedResourceLocked(key, *state, leaseOwner, reason)) {
-            recovered.push_back(key);
+    std::exception_ptr failure;
+    for (const auto& key : keys) {
+        const auto lease = leases_.at(key);
+        try {
+            if (handoffLocked(key, *lease.state, lease.owner, true, reason)) recovered.push_back(key);
+        } catch (const std::runtime_error&) {
+            // A failed doorbell fences that successor after enqueue. Do not
+            // strand the dead participant's other leases or replay this grant.
+            if (!failure) failure = std::current_exception();
         }
     }
+    if (failure) std::rethrow_exception(failure);
     return recovered;
 }
 
@@ -1442,7 +1467,9 @@ void Root1ResourceBroker::closeAllFds() {
     }
     participants_.clear();
     waiters_.clear();
+    reserved_.clear();
     leases_.clear();
+    leaseKeys_.clear();
     publicationLeases_.clear();
     publications_.clear();
     if (epollFd_ >= 0) {

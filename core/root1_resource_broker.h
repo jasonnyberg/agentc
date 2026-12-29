@@ -67,6 +67,10 @@ private:
 
     static constexpr uint64_t kContendedBit = 1ull << 63;
     static constexpr uint64_t kOwnerMask = ~kContendedBit;
+    // Store the remote tag one bit lower inside the word. The participant
+    // serial never uses either tag bit, even for reconstructed participants.
+    static constexpr uint64_t kRemoteOwnerBit = 1ull << 62;
+    static uint64_t encodeOwner(ParticipantId participant);
 
     std::atomic<uint64_t> word_{0};
 };
@@ -75,6 +79,7 @@ enum class AcquireStatus {
     Acquired,
     Queued,
     InvalidParticipant,
+    WouldBlock,
 };
 
 enum class MailboxEventKind : uint16_t {
@@ -266,9 +271,18 @@ public:
     int participantEventFd(ParticipantId participant) const;
     bool attachParticipantPid(ParticipantId participant, pid_t pid);
 
+    // Root-only authorization, scoped to this live inbox and exact resource.
+    // Keep the broker-side state alive through detach. No writable mapping
+    // is granted. Keyless tryAcquire remains local-only.
+    bool authorizeRemoteResource(ParticipantId participant, const ResourceKey& key, ResourceState& state);
     bool tryAcquire(ResourceState& state, ParticipantId participant) const;
+    // A new remote acquisition delivers a token, even when uncontended.
+    // Repeating a live request is idempotent. A failed notification after
+    // enqueue throws and fences the reader; reap and detach, never replay.
+    // WouldBlock accepts no wait or ownership change; retry after draining.
     AcquireStatus acquireOrQueue(const ResourceKey& key, ResourceState& state, ParticipantId participant);
-    bool release(const ResourceKey& key, ResourceState& state, ParticipantId owner);
+    bool hasRemoteGrant(const ResourceKey& key, ParticipantId owner, GrantToken token) const;
+    bool release(const ResourceKey& key, ResourceState& state, ParticipantId owner, GrantToken token = 0);
     bool recoverAbandonedResource(const ResourceKey& key,
                                   ResourceState& state,
                                   ParticipantId abandonedOwner,
@@ -279,7 +293,8 @@ public:
                        uint64_t expiresAtTick);
     bool renewLease(const ResourceKey& key,
                     ParticipantId owner,
-                    uint64_t expiresAtTick);
+                    uint64_t expiresAtTick,
+                    GrantToken token = 0);
     size_t heartbeatParticipant(ParticipantId owner, uint64_t expiresAtTick);
     std::vector<ResourceKey> recoverExpiredLeases(uint64_t nowTick,
                                                   std::string reason = {});
@@ -309,13 +324,15 @@ public:
     std::vector<MailboxDescriptor> drainMailboxDescriptors(ParticipantId participant);
 
 private:
-    // This bit is already unavailable to resource owners and epoll IDs.
-    // Reserve it for remote inboxes without locking the local CAS path.
+    // Public remote IDs use the high bit. Never store them directly in a word.
     static constexpr ParticipantId kRemoteBit = ResourceState::kContendedBit;
 
     struct RemoteInbox {
         CoordinationParticipantSlot* slot = nullptr;
         int eventFd = -1;
+        uint64_t generation = 0;
+        bool fenced = false;
+        std::unordered_map<ResourceKey, ResourceState*, ResourceKeyHash> permissions;
     };
 
     struct ParticipantRecord {
@@ -331,6 +348,12 @@ private:
         ResourceState* state = nullptr;
         ParticipantId owner = 0;
         uint64_t expiresAtTick = 0;
+        GrantToken token = 0;
+    };
+
+    struct WaitQueue {
+        ResourceState* state = nullptr;
+        std::deque<ParticipantId> participants;
     };
 
     struct PublicationLeaseRecord {
@@ -340,16 +363,22 @@ private:
     };
 
     bool isValidParticipantLocked(ParticipantId participant) const;
+    bool liveRemoteLocked(ParticipantId participant) const;
+    void notifyRemoteLocked(RemoteInbox& inbox);
+    bool matchesResourceLocked(const ResourceKey& key, const ResourceState& state) const;
+    bool canAcquireLocked(const ResourceKey& key, ResourceState& state, ParticipantId participant) const;
+    bool hasRoomLocked(ParticipantId participant, size_t count) const;
+    void removeWaiterLocked(ParticipantId participant);
+    void grantLocked(const ResourceKey& key, ResourceState& state, ParticipantId next, bool contended,
+                     ParticipantId abandonedOwner, std::string_view reason);
+    bool handoffLocked(const ResourceKey& key, ResourceState& state, ParticipantId owner,
+                       bool abandoned, std::string_view reason);
     bool notifyParticipantLocked(ParticipantId participant) const;
     void pushEventLocked(ParticipantId participant, BrokerEvent event);
     bool pushDescriptorLocked(ParticipantId participant, const MailboxDescriptor& descriptor);
     bool tryAcquireUnlocked(ResourceState& state, ParticipantId participant) const;
-    bool recoverAbandonedResourceLocked(const ResourceKey& key,
-                                        ResourceState& state,
-                                        ParticipantId abandonedOwner,
-                                        const std::string& reason);
-    std::vector<ResourceKey> recoverParticipantLeasesLocked(ParticipantId owner,
-                                                            const std::string& reason);
+    std::vector<ResourceKey> recoverLeasesLocked(const std::vector<ResourceKey>& keys, std::string_view reason);
+    std::vector<ResourceKey> recoverParticipantLeasesLocked(ParticipantId owner, std::string_view reason);
     void closeAllFds();
 
     mutable std::mutex mutex_;
@@ -359,8 +388,11 @@ private:
     PublicationLayerId nextPublicationLayerId_ = 1;
     std::unordered_map<ParticipantId, ParticipantRecord> participants_;
     std::unordered_map<ParticipantId, RemoteInbox> remoteInboxes_;
-    std::unordered_map<ResourceKey, std::deque<ParticipantId>, ResourceKeyHash> waiters_;
+    std::unordered_map<ResourceKey, WaitQueue, ResourceKeyHash> waiters_;
+    // Reserve room for both OwnerDied and OwnershipGranted before admitting a waiter.
+    std::unordered_map<ParticipantId, size_t> reserved_;
     std::unordered_map<ResourceKey, LeaseRecord, ResourceKeyHash> leases_;
+    std::unordered_map<const ResourceState*, ResourceKey> leaseKeys_;
     std::unordered_map<PublicationLayerId, PublicationLeaseRecord> publicationLeases_;
     std::unordered_map<PublicationLayerId, PublicationDescriptor> publications_;
 };

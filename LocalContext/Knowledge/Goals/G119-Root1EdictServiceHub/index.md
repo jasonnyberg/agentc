@@ -1,6 +1,6 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 5b single-reader replacement verified; phase 6 pending, 2026-12-29
+**Status**: ACTIVE — phase 6a broker grant delivery verified; service integration pending, 2026-12-29
 
 ## Objective
 
@@ -18,11 +18,22 @@ A root Edict program starts independent long-lived Edict programs and authorizes
 - [ ] Additional hardening: stress the whole Edict pump against a stalled handler (native inbox saturation is not a whole-service load test).
 - [x] Phase 5a: explicit root grant, sealed producer backing, G106 advertisement, independent reader mapping, bounded slice and release.
 - [x] Phase 5b: replacement and withdrawal while pinned, durable version floors, stale reacquisition and crash/expiry coverage.
-- [ ] Later (phases 6–7): grant recovery, independent attachment, measurements and extension examples.
+- [x] Phase 6a: broker authorization, capacity-safe remote grant delivery on release and recovery, stale token rejection and detach cleanup.
+- [ ] Phase 6b: integrate logical grants into managed Edict services; test owner, waiter and reader death with root-driven deadlines.
+- [ ] Phase 6c–d: restart fencing, crash-safe catalog acknowledgments and independent attachment.
+- [ ] Phase 7: measurements and extension examples.
 
 ## Progress
 
 ### 2026-12-29
+
+#### Phase 6a — native broker gate
+
+- Reproduced unregistered free acquisition, dropped grant descriptors on both release and recovery, a stale lease expiring a later acquisition by the same owner, and a wrong-generation release. Root1 now serializes validation and transfer under its mutex. `authorizeRemoteResource` binds one live inbox to a generation-bearing key and broker-side state. Public remote IDs keep bit 63; inside `ResourceState` bit 62 tags a remote owner and bit 63 denotes contention. Serial allocation and local reconstruction exclude both bits. Use `owner()`, not a raw mask.
+- `acquireOrQueue` reserves two descriptor slots before accepting a wait. Fewer slots returns `WouldBlock` without queueing (local imported Edict result: `would_block`). Ordinary sends cannot consume reservations. Immediate remote acquisition requires one slot. Only a new grant emits a token; `hasRemoteGrant`, release and renewal check it. Detach after reap cancels waits and recovers leases. A permanent wake failure after enqueue fences the endpoint; do not replay.
+- `RemoteGrantCannotDisappear` covers zero/one/two slots, normal and expired handoff. `RemoteInboxSurvivesExecAndLocalPoll` now also verifies an exec'd helper consumes a full ring ending in `OwnerDied` and `OwnershipGranted`, returns the token, and exits; detach transfers ownership to the local waiter. This is a native helper, not the Edict service pump.
+- Verification: `reflect_tests --gtest_filter='Root1*'` 45 passed; 11 focused cases passed 100 repetitions. `edict_tests --gtest_filter='Root1*.*:Hub*.*:StaticDeclarationImageTest.*:InternWorkerTest.*Execed*:EdictSessionCliTest.*'` 86 passed. Full `/usr/bin/ctest --test-dir build -j4 --timeout 150` 9/9 (TinyCC on, install off).
+- Next: `HubProcessTest.DeadOwnerAndWaiterCleanup`. Add explicit root-declared logical grants, root monotonic deadlines (remote leases currently default to detach-only), child descriptor handling and authenticated token checks on the supervisor's broker. Keep resource state alive through detach. The local import broker is separate. No mutable mappings, resume or independent join implied.
 
 #### Phase 5b — replacement while pinned
 
