@@ -43,6 +43,37 @@ The root returns the combined string in its `stop` action.
   mode does not snapshot or restore service workspaces. No durable queue or
   hostile same-user isolation is implied.
 
+## Logical resource leases
+
+```sh
+./build/edict/edict --hub "$(mktemp -d)" demo/hub/resources.edict
+```
+
+The holder acquires `press`, waits for the second process to queue, renews once
+and releases. The waiter receives a different grant and completes with
+`press:release`. Neither service receives a writable data mapping. A grant
+coordinates cooperating scripts; it cannot revoke an external side effect.
+
+- Declare up to 64 entries in the root's `resources` array. Each needs a unique
+  `id` and a nonempty `allow` array of service IDs. `lease_ms` is a decimal
+  duration from 1 to 60000 (default 5000). Routes confer no resource access.
+- Return `{"action":"resource_acquire","resource":"press"}`. If the resource
+  is busy, `on.queued` reports admission, not ownership. Each wait reserves two
+  ring slots for recovery. `would_block` means the request was not queued.
+- `on.granted` supplies `resource`, an opaque `grant` string and `cause`:
+  `acquire`, `release`, `owner_lost` or `expired`. Save the token in the private
+  workspace if needed. Return `resource_renew` or `resource_release` with exactly
+  `resource` and `grant`; `on.renewed` or `on.resource_released` confirms it.
+  `release` alone is for a publication view, not a resource.
+- The supervisor uses a monotonic clock. A lease begins at transfer, including
+  time spent unread in the inbox. Renewal resets the duration from acceptance.
+  Expiry does not wait for a client tick. It invalidates the previous token
+  and transfers to the next live waiter. A late claim, renewal or release
+  receives `stale_grant` in `on.error`; an expired owner is not interrupted.
+- Reaping a service removes its waits and recovers its grants. A replacement
+  must request again. `state.owners` in the catalog maps resource names to
+  live participant IDs; it is diagnostic, not evidence of a valid grant.
+
 ## One-shot publication (Linux)
 
 ```sh
@@ -70,6 +101,9 @@ closing its FD, releases the mapping, then reports `262144:ABCDEFGH`.
   64 live deliveries and eight per reader, including all retained versions.
   Staging and acquisition each have a five-second deadline. A staging timeout
   or unclaimed one-shot timeout fails the group. Pins last until release or exit.
+  `pins_reclaimed` on each `reaped` event counts unreleased reader pins. If a
+  reader dies during staging, a later producer commit reports `peer_lost`
+  instead of sending the old payload to the replacement.
 - `$hub/publications/<epoch>/<layer>-<version>.json` is a historical manifest, not access
   to a payload. The sealed memfd is transient; no payload recovery after restart.
   The catalog lists unclaimed offers only. FNV detects accidental corruption,

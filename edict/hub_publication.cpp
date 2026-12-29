@@ -68,11 +68,15 @@ HubPublications::Entry* HubPublications::reserve(uint64_t producer, uint64_t rea
     return &item;
 }
 
-HubPublications::Entry& HubPublications::publish(uint64_t producer, uint32_t layer,
+HubPublications::Entry* HubPublications::publish(uint64_t producer, uint32_t layer,
                                                  uint64_t version, const Json& metadata) {
     auto it = entries_.find({layer, version});
     if (it == entries_.end()) throw std::runtime_error("invalid publication commit");
     auto& item = it->second;
+    if (item.producer == producer && item.state == Entry::State::ReaderLost) {
+        retire(layer, version);
+        return nullptr;
+    }
     if (item.producer != producer || item.state != Entry::State::Staging ||
         item.deadline <= Clock::now() || metadata.at("size") != item.size)
         throw std::runtime_error("invalid publication commit");
@@ -101,7 +105,7 @@ HubPublications::Entry& HubPublications::publish(uint64_t producer, uint32_t lay
     if (previous) entries_.erase({layer, previous->epoch});
     item.state = Entry::State::Offered;
     item.deadline = Clock::now() + kTransferTimeout;
-    return item;
+    return &item;
 }
 
 const HubPublications::Entry* HubPublications::acquire(uint64_t reader, uint32_t layer,
@@ -148,14 +152,26 @@ bool HubPublications::expireStreamOffers(Clock::time_point now) {
     return changed;
 }
 
-void HubPublications::detach(uint64_t incarnation) {
+size_t HubPublications::detach(uint64_t incarnation) {
+    size_t pins = 0;
     for (auto it = entries_.begin(); it != entries_.end();) {
-        const auto& item = it->second;
+        auto& item = it->second;
+        if (item.reader == incarnation && item.producer != incarnation && item.state == Entry::State::Staging) {
+            // The producer still has the writable FD. Keep charging its bytes
+            // until commit, detach or the original staging deadline.
+            item.backing.reset();
+            item.state = Entry::State::ReaderLost;
+            item.reader = 0;
+            ++it;
+            continue;
+        }
         if (item.reader == incarnation || (item.producer == incarnation && item.state != Entry::State::Pinned)) {
+            if (item.state == Entry::State::Pinned) ++pins;
             const auto [layer, version] = it++->first;
             retire(layer, version);
         } else ++it;
     }
+    return pins;
 }
 
 HubPublications::Clock::time_point HubPublications::deadline() const {

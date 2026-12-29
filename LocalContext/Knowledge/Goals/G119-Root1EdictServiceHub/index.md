@@ -1,6 +1,6 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 6a broker grant delivery verified; service integration pending, 2026-12-29
+**Status**: ACTIVE — phase 6b managed logical grants verified; phase 6c restart fencing pending, 2026-12-29
 
 ## Objective
 
@@ -19,13 +19,21 @@ A root Edict program starts independent long-lived Edict programs and authorizes
 - [x] Phase 5a: explicit root grant, sealed producer backing, G106 advertisement, independent reader mapping, bounded slice and release.
 - [x] Phase 5b: replacement and withdrawal while pinned, durable version floors, stale reacquisition and crash/expiry coverage.
 - [x] Phase 6a: broker authorization, capacity-safe remote grant delivery on release and recovery, stale token rejection and detach cleanup.
-- [ ] Phase 6b: integrate logical grants into managed Edict services; test owner, waiter and reader death with root-driven deadlines.
-- [ ] Phase 6c–d: restart fencing, crash-safe catalog acknowledgments and independent attachment.
+- [x] Phase 6b: integrate logical grants into managed Edict services; test owner, waiter and reader death with root-driven deadlines.
+- [ ] Phase 6c: restart fencing with a surviving child, stale grant rejection and crash-safe catalog acknowledgments.
+- [ ] Phase 6d: explicitly admitted independent attachment and reconnect.
 - [ ] Phase 7: measurements and extension examples.
 
 ## Progress
 
 ### 2026-12-29
+
+#### Phase 6b — managed logical leases
+
+- `build/edict/edict --hub "$(mktemp -d)" demo/hub/resources.edict`: holder renewed and released grant 1; waiter released grant 2 and completed `press:release`. Both exited 0. The stopped catalog had no owners, bindings or publications. `demo/hub/README.md` describes policy, callbacks and limitations.
+- `HubResources` binds root-approved services on each launch and times ownership from transfer, including unclaimed time, using the supervisor's monotonic clock. Root1 validates claims and tokens. The child separates grant order from message order. No writable application data is shared. Expiration invalidates a token, not work already performed.
+- `HubProcessTest` separately covers death while owning, waiting and holding a mapped publication; the last reclaimed one pin before replacement. A 400 ms idle lease transferred without a client tick and rejected the prior owner's renewal. In a separate live SIGKILL probe, the waiter received `owner_lost` after the holder was reaped. Killing a reader during an 8 MiB writable stage initially aborted the hub on late commit; after the fix the producer received `peer_lost`, no payload reached the replacement, and the hub exited 0.
+- Verification: 45 Root1 and 98 focused Edict tests passed. All 21 `HubProcessTest` cases passed 20 repetitions (420 executions). Full `/usr/bin/ctest --test-dir build -j4 --timeout 150` 9/9 (local TinyCC on, install off). Next: `HubProcessTest.RestartFencesOldEpoch`. Service replacement does not prove root-crash recovery or idempotent catalog mutations.
 
 #### Phase 6a — native broker gate
 

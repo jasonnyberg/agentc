@@ -204,6 +204,25 @@ TEST_F(HubPublicationTest, StagingAndOffersWithdrawOnDeathOrTimeout) {
     EXPECT_EQ(grants->deadline(), HubPublications::Clock::time_point::max());
 }
 
+TEST_F(HubPublicationTest, ReaderDeathDuringStagingRejectsOnlyTheInterruptedDelivery) {
+    const auto layer = grants->leaseStream();
+    auto* item = reserve(1, layer);
+    ASSERT_NE(item, nullptr);
+    Fd producer(dup(item->backing.get()));
+    ASSERT_GE(producer.get(), 0);
+    EXPECT_EQ(grants->detach(8), 0u);
+    EXPECT_EQ(item->backing.get(), -1);
+    const auto meta = writePayload(producer.get(), "late", 4096);
+    EXPECT_THROW(grants->publish(9, layer, 1, meta), std::runtime_error);
+    EXPECT_EQ(grants->publish(7, layer, 1, meta), nullptr);
+    EXPECT_THROW(grants->publish(7, layer, 1, meta), std::runtime_error);
+    EXPECT_TRUE(grants->catalog().empty());
+    EXPECT_FALSE(broker.lookupPublication(layer));
+    EXPECT_EQ(grants->deadline(), HubPublications::Clock::time_point::max());
+    EXPECT_EQ(store->publicationFloor(), 0u);
+    EXPECT_NO_THROW(offer(layer, 2, "next"));
+}
+
 TEST_F(HubPublicationTest, ReaderQuotaRestoredAfterDetach) {
     for (unsigned i = 1; i <= 8; ++i) ASSERT_NE(reserve(i), nullptr);
     EXPECT_EQ(reserve(9), nullptr);

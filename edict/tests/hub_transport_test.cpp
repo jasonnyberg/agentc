@@ -46,6 +46,42 @@ TEST(HubTransportTest, PublicationRequiresAValidHandleAndOneRight) {
     EXPECT_GE(right.get(), 0);
 }
 
+TEST(HubTransportTest, GrantOrderIsIndependentAndRecoveryMustMatch) {
+    GrantDecoder decoder(7);
+    root1::MailboxDescriptor grant;
+    grant.eventKind = root1::MailboxEventKind::OwnershipGranted;
+    grant.resource = {0, 1, 0, 0, 0, 7};
+    grant.sequence = grant.grantToken = 13;
+    EXPECT_TRUE(decoder.consume(grant));
+    EXPECT_THROW(decoder.consume(grant), std::runtime_error);
+    root1::MailboxDescriptor message;
+    message.eventKind = root1::MailboxEventKind::Message;
+    message.sequence = 1;
+    EXPECT_FALSE(decoder.consume(message));
+    grant.sequence = grant.grantToken = 17;
+    auto death = grant;
+    death.eventKind = root1::MailboxEventKind::OwnerDied;
+    death.grantToken = 0;
+    death.correlationId = 9;
+    ASSERT_TRUE(root1::setInlinePayload(death, "expired"));
+    EXPECT_TRUE(decoder.consume(death));
+    EXPECT_THROW(decoder.consume(message), std::runtime_error);
+    EXPECT_THROW(decoder.consume(death), std::runtime_error);
+    auto bad = grant;
+    bad.payloadHandle.slabId = 1;
+    EXPECT_THROW(decoder.consume(bad), std::runtime_error);
+    bad = grant;
+    ++bad.resource.slabId;
+    EXPECT_THROW(decoder.consume(bad), std::runtime_error);
+    bad = grant;
+    ++bad.resource.generation;
+    EXPECT_THROW(decoder.consume(bad), std::runtime_error);
+    bad = grant;
+    ++bad.grantToken;
+    EXPECT_THROW(decoder.consume(bad), std::runtime_error);
+    EXPECT_TRUE(decoder.consume(grant));
+}
+
 TEST(HubTransportTest, OldIncarnationAndEpochFailClosed) {
     int pair[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);

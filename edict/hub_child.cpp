@@ -36,6 +36,7 @@ struct ReadGrant {
 int serve(const Channel& channel, HubProgram& program, int bell, root1::MailboxRing& inbox) {
     bool started = false;
     uint64_t sequence = 0, request = 0;
+    GrantDecoder grants(channel.epoch);
     std::map<uint64_t, PendingWrite> writes;
     std::map<uint64_t, ReadGrant> views;
     std::deque<Json> callbacks;
@@ -125,6 +126,9 @@ int serve(const Channel& channel, HubProgram& program, int bell, root1::MailboxR
                 notice["view"] = std::to_string(version);
                 notice["size"] = std::to_string(entry.view->size());
                 callbacks.push_back(std::move(notice));
+            } else if ((kind == "granted" || kind == "queued" || kind == "renewed" ||
+                        kind == "resource_released") && started) {
+                callbacks.push_back(event);
             } else if ((kind == "error" || kind == "released") && started) {
                 if (event.contains("reservation")) writes.erase(event.at("reservation").get<uint64_t>());
                 if (event.value("payload", "") == "stale_publication") views.erase(decimal(event.at("correlation")));
@@ -137,7 +141,7 @@ int serve(const Channel& channel, HubProgram& program, int bell, root1::MailboxR
         // Consume grants and reservation errors even at capacity, but defer
         // VM callbacks which could themselves publish until a slot is free.
         if (callbacks.size() > root1::kMailboxRingCapacity)
-            throw std::runtime_error("publication callback backlog exceeded");
+            throw std::runtime_error("hub callback backlog exceeded");
         while (!callbacks.empty() && writes.size() < kPendingWrites) {
             dispatch(callbacks.front(), 0);
             callbacks.pop_front();
@@ -152,6 +156,14 @@ int serve(const Channel& channel, HubProgram& program, int bell, root1::MailboxR
         }
         root1::MailboxDescriptor descriptor;
         for (unsigned i = 0; i < 16 && writes.size() < kPendingWrites && inbox.tryPop(descriptor); ++i) {
+            if (grants.consume(descriptor)) {
+                // A delayed descriptor may have expired. Only an authenticated
+                // response from the owning broker can activate on.granted.
+                if (descriptor.eventKind == root1::MailboxEventKind::OwnershipGranted)
+                    channel.send({{"kind", "claim_grant"}, {"request", ++request},
+                                  {"slot", descriptor.resource.slabId}, {"token", descriptor.grantToken}});
+                continue;
+            }
             if (descriptor.sequence != ++sequence) throw std::runtime_error("out-of-order hub message");
             auto message = decodeMessage(descriptor);
             if (descriptor.payloadKind == root1::MailboxPayloadKind::PublishedSlab) {

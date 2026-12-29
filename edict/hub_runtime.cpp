@@ -4,6 +4,7 @@
 #include "hub_directory.h"
 #include "hub_program.h"
 #include "hub_publication.h"
+#include "hub_resources.h"
 #include "hub_transport.h"
 
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <limits.h>
 #include <map>
 #include <poll.h>
+#include <set>
 #include <signal.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
@@ -103,7 +105,11 @@ struct Service {
         slab.reset();
         return status;
     }
-    ~Service() { reap(true); }
+    ~Service() {
+        // Normal retirement propagates failures. During stack unwinding a
+        // successor's failed wake must not prevent reaping the other children.
+        try { reap(true); } catch (const std::exception&) {}
+    }
 };
 
 struct Request {
@@ -151,7 +157,11 @@ public:
             } else if (!grants.emplace(key, reply.get<bool>()).second)
                 throw std::runtime_error("invalid or duplicate hub route");
         }
-        state = {{"services", definitions}, {"routes", routes}};
+        const auto resources = topology.value("resources", Json::array());
+        std::set<std::string> ids;
+        for (const auto& [id, service] : services) ids.insert(id);
+        leases.configure(resources, ids);
+        state = {{"services", definitions}, {"routes", routes}, {"resources", resources}};
         checkpoint("starting");
     }
 
@@ -175,6 +185,8 @@ private:
     Trace report;
     Broker broker;
     HubPublications publications{broker, store};
+    // Declared before services: state words must outlive every detach.
+    HubResources leases{broker, store.epoch()};
     Fd epoll;
     Json state;
     std::map<std::string, Service> services;
@@ -188,6 +200,7 @@ private:
     Channel channel(const Service& s) const { return {s.control.get(), store.epoch(), s.incarnation}; }
     void checkpoint(const char* status) {
         state["publications"] = publications.catalog();
+        state["owners"] = leases.owners();
         state["live"] = Json::object();
         state["status"] = status;
         for (const auto& [id, s] : services) {
@@ -206,6 +219,7 @@ private:
         s.slab = root1::CoordinationSlab::createFromFd(s.file.get(), true);
         s.slab->header().epoch.store(store.epoch());
         s.participant = broker.registerRemoteParticipant(*s.slab);
+        leases.bind(s.id, s.participant);
         s.pid = spawnService(s.control);
 #ifdef SYS_pidfd_open
         s.pidFd.reset(static_cast<int>(syscall(SYS_pidfd_open, s.pid, 0)));
@@ -317,20 +331,21 @@ private:
         const auto layer = frame.at("layer").get<uint32_t>();
         const auto version = frame.at("publication").get<uint64_t>();
         if (kind == "publish") {
-            auto& item = publications.publish(s.incarnation, layer, version, frame.at("metadata"));
-            auto& to = services.at(item.target);
-            if (to.phase != Phase::Running || to.incarnation != item.reader)
+            auto* item = publications.publish(s.incarnation, layer, version, frame.at("metadata"));
+            if (!item) return error(s, "peer_lost", version);
+            auto& to = services.at(item->target);
+            if (to.phase != Phase::Running || to.incarnation != item->reader)
                 throw std::runtime_error("publication reader changed");
             checkpoint("running"); // visibility must precede notification
-            item.notification.sequence = to.sequence + 1;
-            if (!broker.sendMailboxDescriptor(to.participant, item.notification)) {
+            item->notification.sequence = to.sequence + 1;
+            if (!broker.sendMailboxDescriptor(to.participant, item->notification)) {
                 publications.retire(layer, version);
                 checkpoint("running");
                 return error(s, "would_block", version);
             }
             ++to.sequence;
             report({{"kind", "published"}, {"pid", s.pid}, {"layer", layer}, {"version", version},
-                    {"dev", item.metadata.at("dev")}, {"ino", item.metadata.at("ino")}, {"size", item.size}});
+                    {"dev", item->metadata.at("dev")}, {"ino", item->metadata.at("ino")}, {"size", item->size}});
         } else if (kind == "acquire") {
             const auto* item = publications.acquire(s.incarnation, layer, version, frame.at("generation"));
             if (!item) return error(s, "stale_publication", version);
@@ -351,11 +366,36 @@ private:
         } else throw std::runtime_error("unknown publication command");
     }
 
+    void resourceResponse(Service& s, Json response) {
+        if (response.is_null()) {
+            checkpoint("running"); // ownership changed; the ring carries the only grant
+            return;
+        }
+        if (response.at("kind") == "error") return error(s, response.at("payload"), s.request);
+        if (response.at("kind") == "resource_released") checkpoint("running");
+        channel(s).send(response);
+        response["id"] = s.id;
+        response["incarnation"] = s.incarnation;
+        report(response);
+    }
+
+    void expireResources() {
+        const auto now = Clock::now();
+        if (leases.deadline() > now) return;
+        for (const auto& event : leases.expire(now)) report(event);
+        checkpoint("running");
+    }
+
     void dispatch(Service& s) {
         if (s.phase != Phase::Running) return bootstrap(s);
         const auto frame = channel(s).receive();
         if (frame.at("request") != ++s.request)
             throw std::runtime_error("invalid service action sequence");
+        if (frame.at("kind") == "claim_grant") {
+            if (!frame.at("slot").is_number_unsigned() || !frame.at("token").is_number_unsigned())
+                throw std::runtime_error("invalid grant claim");
+            return resourceResponse(s, leases.claim(s.participant, frame.at("slot"), frame.at("token")));
+        }
         if (frame.at("kind") != "action") return publicationFrame(s, frame);
         const auto& body = frame.at("body");
         const auto name = body.at("action").get<std::string>();
@@ -363,6 +403,8 @@ private:
             throw std::runtime_error("service attempted to supply broker identity");
         if (name == "send" || name == "reply") {
             route(s, body, frame.at("correlation").get<uint64_t>(), name == "reply");
+        } else if (name == "resource_acquire" || name == "resource_release" || name == "resource_renew") {
+            resourceResponse(s, leases.action(s.participant, body));
         } else if (name == "complete") {
             Json event = {{"kind", "complete"}, {"from", s.id}, {"payload", body.value("payload", "")}};
             report(event);
@@ -376,10 +418,12 @@ private:
 
     int retire(Service& s, bool force) {
         const auto pid = s.pid;
+        const auto participant = s.participant;
         epoll_ctl(epoll.get(), EPOLL_CTL_DEL, s.control.get(), nullptr);
         const int status = s.reap(force);
-        publications.detach(s.incarnation);
-        report({{"kind", "reaped"}, {"id", s.id}, {"pid", pid}, {"status", status}});
+        leases.detached(participant);
+        const auto pins = publications.detach(s.incarnation);
+        report({{"kind", "reaped"}, {"id", s.id}, {"pid", pid}, {"status", status}, {"pins_reclaimed", pins}});
         return status;
     }
 
@@ -402,6 +446,7 @@ private:
     }
 
     void pump() {
+        expireResources();
         auto deadline = publications.deadline();
         const auto now = Clock::now();
         if (deadline <= now) {
@@ -426,12 +471,15 @@ private:
                 ++it;
             }
         }
+        deadline = std::min(deadline, leases.deadline());
         const int timeout = deadline == Clock::time_point::max() ? -1 :
             std::max(0, static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count()));
         epoll_event events[16];
         int n = epoll_wait(epoll.get(), events, 16, timeout);
         if (n < 0 && errno != EINTR) throw std::runtime_error("hub epoll wait failed");
         for (int i = 0; i < n && !stopping; ++i) {
+            // A ready socket never extends a lease past the root's deadline.
+            expireResources();
             for (auto& [id, s] : services) {
                 if (events[i].data.u64 != s.incarnation) continue;
                 if (events[i].events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)) disconnected(s);
@@ -460,11 +508,13 @@ private:
                 if (frame.at("request") != ++s.request)
                     throw std::runtime_error(id + ": unexpected shutdown frame");
                 const auto& kind = frame.at("kind");
-                if (kind == "reserve" || kind == "publish" || kind == "acquire" || kind == "release" || kind == "mapped") continue;
+                if (kind == "reserve" || kind == "publish" || kind == "acquire" || kind == "release" ||
+                    kind == "mapped" || kind == "claim_grant") continue;
                 if (kind != "action") throw std::runtime_error(id + ": invalid shutdown command");
                 const auto& body = frame.at("body");
                 const auto& action = body.at("action");
-                if (action != "send" && action != "reply" && action != "complete")
+                if (action != "send" && action != "reply" && action != "complete" &&
+                    action != "resource_acquire" && action != "resource_release" && action != "resource_renew")
                     throw std::runtime_error(id + ": " + body.value("payload", "failed during shutdown"));
             }
             if (s.pidFd.get() >= 0) {

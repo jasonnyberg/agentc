@@ -102,6 +102,29 @@ bool encodeMessage(root1::MailboxDescriptor& out, uint64_t sender, const std::st
     return root1::setInlinePayload(out, bytes);
 }
 
+bool GrantDecoder::consume(const root1::MailboxDescriptor& d) {
+    using Kind = root1::MailboxEventKind;
+    if (d.eventKind == Kind::Message && !pending_) return false;
+    const auto slot = d.resource.slabId;
+    const auto& payload = d.payloadHandle;
+    if (!slot || slot > root1::kCoordinationResourceSlots ||
+        payload.layerId || payload.slabId || payload.offset || payload.generation ||
+        !(d.resource == root1::ResourceKey{0, slot, 0, 0, 0, epoch_}) || d.flags || d.sequence <= last_)
+        throw std::runtime_error("invalid hub resource descriptor");
+    if (d.eventKind == Kind::OwnerDied && !pending_ && d.correlationId && !d.grantToken &&
+        d.payloadKind == root1::MailboxPayloadKind::InlineBytes && d.inlineSize <= root1::kMailboxInlineBytes) {
+        pending_ = d;
+        return true;
+    }
+    if (d.eventKind != Kind::OwnershipGranted || d.grantToken != d.sequence || d.correlationId ||
+        d.payloadKind != root1::MailboxPayloadKind::None || d.inlineSize ||
+        (pending_ && (pending_->sequence != d.sequence || !(pending_->resource == d.resource))))
+        throw std::runtime_error("invalid hub ownership grant");
+    pending_.reset();
+    last_ = d.sequence;
+    return true;
+}
+
 Json decodeMessage(const root1::MailboxDescriptor& in) {
     const auto bytes = root1::inlinePayload(in);
     if (in.payloadKind == root1::MailboxPayloadKind::PublishedSlab) {

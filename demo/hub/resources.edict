@@ -1,0 +1,15 @@
+# A logical resource, not a writable shared mapping. Only Root1 sets the lease.
+[{
+  "services":[
+    {"id":"holder","entry":"holder.edict"},
+    {"id":"waiter","entry":"waiter.edict"}
+  ],
+  "resources":[{"id":"press","allow":["holder","waiter"],"lease_ms":"5000"}],
+  "routes":[
+    {"from":"holder","to":"waiter","op":"go"},
+    {"from":"waiter","to":"holder","op":"waiting"}
+  ]
+}] from_json! @topology
+[ {"action":"start"} ] @on.ready
+[ {"action":"stop"} ] @on.complete
+[ {"action":"fail"} ] @on.exit

@@ -75,6 +75,11 @@ protected:
         fs::copy_file(source / "publication.edict", base / "root.edict");
         for (auto name : {"producer.edict", "reader.edict"}) fs::copy_file(source / name, base / name);
     }
+    void resourceDemo() {
+        const auto source = fs::path(TEST_EDICT_SOURCE_DIR) / "../demo/hub";
+        fs::copy_file(source / "resources.edict", base / "root.edict");
+        for (auto name : {"holder.edict", "waiter.edict"}) fs::copy_file(source / name, base / name);
+    }
     void changeRoot(const std::string& before, const std::string& after) {
         std::ifstream file(base / "root.edict");
         std::string text{std::istreambuf_iterator<char>(file), {}};
@@ -84,6 +89,174 @@ protected:
     }
     Json catalog() const { return Json::parse(std::ifstream(base / "hub/catalog.json")); }
 };
+
+TEST_F(HubProcessTest, ResourceRenewAndHandoff) {
+    resourceDemo();
+    ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+    const auto granted = events("granted"), released = events("resource_released");
+    ASSERT_EQ(granted.size(), 2u);
+    ASSERT_EQ(released.size(), 2u);
+    EXPECT_EQ(granted[0].at("id"), "holder");
+    EXPECT_EQ(granted[1].at("id"), "waiter");
+    EXPECT_NE(granted[0].at("grant"), granted[1].at("grant"));
+    EXPECT_EQ(granted[0].at("grant"), released[0].at("grant"));
+    EXPECT_EQ(granted[1].at("grant"), released[1].at("grant"));
+    EXPECT_EQ(events("queued").size(), 1u);
+    ASSERT_EQ(events("renewed").size(), 1u);
+    EXPECT_EQ(events("renewed").front().at("grant"), granted[0].at("grant"));
+    ASSERT_EQ(events("complete").size(), 1u);
+    EXPECT_EQ(events("complete").front().at("payload"), "press:release");
+    EXPECT_TRUE(catalog().at("state").at("owners").empty());
+}
+
+TEST_F(HubProcessTest, DeadOwnerAndWaiterCleanup) {
+    resourceDemo();
+    changeRoot(R"({"action":"fail"} ] @on.exit)", R"({"action":"restart"} ] @on.exit)");
+    // Only crash after the other service confirms that its wait was admitted.
+    std::ofstream(base / "holder.edict") << R"(
+        [ {"action":"resource_acquire","resource":"press"} ] @on.start
+        [ {"action":"send","to":"waiter","op":"go"} ] @on.granted
+        [ {"action":"none"} ] @on.queued
+        [ undefined_word ] @on.message
+        [ {"action":"none"} ] @on.stop
+    )";
+    std::ofstream(base / "waiter.edict") << R"(
+        [ {"action":"none"} ] @on.start
+        [ {"action":"resource_acquire","resource":"press"} ] @on.message
+        [ {"action":"send","to":"holder","op":"waiting"} ] @on.queued
+        [ {"action":"complete"} @out event.cause @out.payload out ] @on.granted
+        [ {"action":"none"} ] @on.stop
+    )";
+    ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+    ASSERT_EQ(events("complete").size(), 1u);
+    EXPECT_EQ(events("complete").front().at("payload"), "owner_lost");
+    ASSERT_EQ(events("reaped").size(), 3u);
+    EXPECT_EQ(events("reaped").front().at("id"), "holder");
+    EXPECT_NE(events("reaped").front().at("status"), 0);
+    EXPECT_EQ(events("granted").size(), 2u);
+    EXPECT_TRUE(catalog().at("state").at("owners").empty());
+}
+
+TEST_F(HubProcessTest, DeadQueuedWaiterMustRequestAgain) {
+    resourceDemo();
+    changeRoot(R"({"action":"fail"} ] @on.exit)", R"({"action":"restart"} ] @on.exit)");
+    // The second hello is a barrier: the first waiter has died in on.queued
+    // and been reaped. Release before asking the new incarnation to acquire.
+    std::ofstream(base / "holder.edict") << R"(
+        "" @workspace.held
+        [ {"action":"none"} ] @on.start
+        [ workspace.held test &
+            {"action":"resource_release","resource":"press"} @out workspace.held @out.grant out
+          | {"action":"resource_acquire","resource":"press"}
+        ] @on.message
+        [ workspace < event.grant /@held > /
+          {"action":"send","to":"waiter","op":"go"} ] @on.granted
+        [ {"action":"send","to":"waiter","op":"go"} ] @on.resource_released
+        [ {"action":"none"} ] @on.stop
+    )";
+    std::ofstream(base / "waiter.edict") << R"(
+        [ {"action":"send","to":"holder","op":"waiting"} ] @on.start
+        [ {"action":"resource_acquire","resource":"press"} ] @on.message
+        [ undefined_word ] @on.queued
+        [ {"action":"complete"} @out event.cause @out.payload out ] @on.granted
+        [ {"action":"none"} ] @on.stop
+    )";
+    ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+    const auto queued = events("queued"), granted = events("granted"), exits = events("reaped");
+    ASSERT_EQ(queued.size(), 1u);
+    ASSERT_EQ(granted.size(), 2u);
+    ASSERT_EQ(exits.size(), 3u);
+    EXPECT_EQ(exits[0].at("id"), "waiter");
+    EXPECT_NE(exits[0].at("status"), 0);
+    EXPECT_EQ(granted[1].at("id"), "waiter");
+    EXPECT_NE(granted[1].at("incarnation"), queued[0].at("incarnation"));
+    EXPECT_EQ(granted[1].at("cause"), "acquire");
+    EXPECT_TRUE(catalog().at("state").at("owners").empty());
+}
+
+TEST_F(HubProcessTest, DeadMappedReaderReclaimsPinBeforeReplacement) {
+    publicationDemo();
+    changeRoot(R"({"action":"fail"} ] @on.exit)", R"({"action":"restart"} ] @on.exit)");
+    changeRoot(R"("routes":[)", R"("routes":[{"from":"reader","to":"producer","op":"hello"},
+                                      {"from":"producer","to":"reader","op":"ack"},)");
+    // A round trip after mapping ensures the supervisor processed the mapped
+    // frame before the first reader exits without releasing its view.
+    std::ofstream(base / "producer.edict") << R"(
+        "" @workspace.retry
+        [ {"action":"none"} ] @on.start
+        [ event.payload test &
+            {"action":"send","to":"reader","op":"ack"} @out workspace.retry @out.payload
+            workspace < "yes" /@retry > / out
+          | {"action":"publish","to":"reader","op":"sample","payload":"bytes"}
+        ] @on.message
+        [ {"action":"none"} ] @on.stop
+    )";
+    std::ofstream(base / "reader.edict") << R"(
+        [ {"action":"send","to":"producer","op":"hello"} ] @on.start
+        [ workspace < event.view @held > /
+          {"action":"send","to":"producer","op":"hello","payload":"mapped"} ] @on.publication
+        [ event.payload test &
+            {"action":"release"} @out workspace.held @out.view out
+          | undefined_word
+        ] @on.message
+        [ {"action":"complete","payload":"released"} ] @on.released
+        [ {"action":"none"} ] @on.stop
+    )";
+    ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+    const auto mapped = events("mapped"), exits = events("reaped"), released = events("released");
+    ASSERT_EQ(mapped.size(), 2u);
+    ASSERT_EQ(exits.size(), 3u);
+    ASSERT_EQ(released.size(), 1u);
+    EXPECT_EQ(exits[0].at("id"), "reader");
+    EXPECT_EQ(exits[0].at("pid"), mapped[0].at("pid"));
+    EXPECT_NE(exits[0].at("status"), 0);
+    EXPECT_EQ(exits[0].at("pins_reclaimed"), 1u);
+    EXPECT_NE(mapped[1].at("pid"), mapped[0].at("pid"));
+    EXPECT_NE(mapped[1].at("version"), mapped[0].at("version"));
+    EXPECT_EQ(released[0].at("version"), mapped[1].at("version"));
+    EXPECT_TRUE(catalog().at("state").at("publications").empty());
+}
+
+TEST_F(HubProcessTest, ResourceExpiryWakesWaiterAndFencesOldOwner) {
+    resourceDemo();
+    changeRoot("5000", "400");
+    // No client ticks or wakeups after admission. Only the root's epoll
+    // deadline can transfer the lease. Then the old owner tries to renew.
+    std::ofstream(base / "holder.edict") << R"(
+        [ {"action":"resource_acquire","resource":"press"} ] @on.start
+        [ workspace < event.grant @held > /
+          {"action":"send","to":"waiter","op":"go"} ] @on.granted
+        [ {"action":"resource_renew","resource":"press"} @out workspace.held @out.grant out ] @on.message
+        [ {"action":"complete"} @out event.payload @out.payload out ] @on.error
+        [ {"action":"none"} ] @on.stop
+    )";
+    std::ofstream(base / "waiter.edict") << R"(
+        [ {"action":"none"} ] @on.start
+        [ {"action":"resource_acquire","resource":"press"} ] @on.message
+        [ {"action":"none"} ] @on.queued
+        [ {"action":"send","to":"holder","op":"waiting"} ] @on.granted
+        [ {"action":"none"} ] @on.stop
+    )";
+    ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+    ASSERT_EQ(events("expired").size(), 1u);
+    EXPECT_EQ(events("queued").size(), 1u);
+    ASSERT_EQ(events("granted").size(), 2u);
+    EXPECT_EQ(events("granted").back().at("cause"), "expired");
+    EXPECT_TRUE(events("renewed").empty());
+    ASSERT_EQ(events("complete").size(), 1u);
+    EXPECT_EQ(events("complete").front().at("payload"), "stale_grant");
+    EXPECT_TRUE(catalog().at("state").at("owners").empty());
+}
+
+TEST_F(HubProcessTest, ResourcePermissionDoesNotFollowSendRoute) {
+    resourceDemo();
+    changeRoot(R"(["holder","waiter"])", R"(["waiter"])");
+    ASSERT_EQ(runHub(), 1);
+    ASSERT_EQ(events("error").size(), 1u);
+    EXPECT_EQ(events("error").front().at("payload"), "denied");
+    EXPECT_TRUE(events("granted").empty());
+    EXPECT_TRUE(catalog().at("state").at("owners").empty());
+}
 
 TEST_F(HubProcessTest, MappedReaderSeesProducerBacking) {
     publicationDemo();

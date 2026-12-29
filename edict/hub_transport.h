@@ -3,6 +3,7 @@
 
 #include "../core/root1_resource_broker.h"
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <unistd.h>
 
 namespace agentc::edict::hub {
@@ -40,4 +41,15 @@ pid_t spawnService(Fd& parent);
 bool encodeMessage(root1::MailboxDescriptor& out, uint64_t sender, const std::string& name,
                    const std::string& op, const std::string& payload, bool reply);
 Json decodeMessage(const root1::MailboxDescriptor& in);
+
+// Broker grants use token order, not the supervisor's message sequence.
+// An OwnerDied notice and its grant may straddle two drain batches.
+class GrantDecoder {
+public:
+    explicit GrantDecoder(uint64_t epoch) : epoch_(epoch) {}
+    bool consume(const root1::MailboxDescriptor& descriptor);
+private:
+    uint64_t epoch_, last_ = 0;
+    std::optional<root1::MailboxDescriptor> pending_;
+};
 } // namespace agentc::edict::hub

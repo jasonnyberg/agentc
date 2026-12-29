@@ -1,0 +1,16 @@
+[ {"action":"resource_acquire","resource":"press"} ] @on.start
+[
+    workspace < event.grant @held > /
+    {"action":"send","to":"waiter","op":"go"}
+] @on.granted
+[
+    {"action":"resource_renew","resource":"press"} @out
+    workspace.held @out.grant out
+] @on.message
+[
+    {"action":"resource_release","resource":"press"} @out
+    event.grant @out.grant out
+] @on.renewed
+[ {"action":"none"} ] @on.resource_released
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop

@@ -19,6 +19,25 @@ std::string demo(const std::string& entry) {
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
+TEST(HubProgramTest, ResourceDemoKeepsOpaqueGrantAcrossTurns) {
+    HubProgram root(demo("resources.edict"), json::object());
+    const auto policy = root.topology().at("resources").at(0);
+    EXPECT_EQ(policy.at("allow"), json::array({"holder", "waiter"}));
+    EXPECT_EQ(policy.at("lease_ms"), "5000");
+    HubProgram holder(demo("holder.edict"), json::object());
+    HubProgram waiter(demo("waiter.edict"), json::object());
+    const std::string token = "18446744073709551613";
+    const json grant = {{"kind", "granted"}, {"resource", "press"}, {"grant", token}, {"cause", "release"}};
+    EXPECT_EQ(holder.turn({{"kind", "start"}}).at("action"), "resource_acquire");
+    EXPECT_EQ(holder.turn(grant).at("op"), "go");
+    EXPECT_EQ(waiter.turn({{"kind", "message"}}).at("resource"), "press");
+    EXPECT_EQ(waiter.turn({{"kind", "queued"}}).at("op"), "waiting");
+    EXPECT_EQ(holder.turn({{"kind", "message"}}).at("grant"), token);
+    EXPECT_EQ(holder.turn({{"kind", "renewed"}, {"grant", token}}).at("action"), "resource_release");
+    EXPECT_EQ(waiter.turn(grant).at("grant"), token);
+    EXPECT_EQ(waiter.turn({{"kind", "resource_released"}, {"resource", "press"}}).at("payload"), "press:release");
+}
+
 TEST(HubProgramTest, DataIsNotSourceAndWorkspaceIsPrivate) {
     const std::string source = R"(
         seed.nested.text @workspace.saved

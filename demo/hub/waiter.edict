@@ -1,0 +1,14 @@
+[ {"action":"none"} ] @on.start
+[ {"action":"resource_acquire","resource":"press"} ] @on.message
+[ {"action":"send","to":"holder","op":"waiting"} ] @on.queued
+[
+    workspace < event.cause @cause > /
+    {"action":"resource_release"} @out
+    event.resource @out.resource event.grant @out.grant out
+] @on.granted
+[
+    {"action":"complete"} @out
+    event.resource ":" concat! workspace.cause concat! @out.payload out
+] @on.resource_released
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop
