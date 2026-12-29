@@ -1,4 +1,4 @@
-// One-shot, single-reader publication grants. Root1 owns visibility and leases;
+// Single-reader publication grants. Root1 owns visibility and leases;
 // the supervisor owns the backing descriptors and launch-bound routing policy.
 #pragma once
 
@@ -6,6 +6,7 @@
 #include "hub_transport.h"
 #include <chrono>
 #include <map>
+#include <set>
 
 namespace agentc::edict::hub {
 class HubPublications {
@@ -22,13 +23,17 @@ public:
     };
 
     HubPublications(root1::Root1ResourceBroker& broker, HubDirectory& directory);
+    ~HubPublications();
+    // Only the supervisor assigns a stable layer to a replace-enabled route.
+    uint32_t leaseStream();
     // A null return indicates capacity pressure; no payload bytes cross this API.
     Entry* reserve(uint64_t producer, uint64_t reader, const std::string& target,
-                   size_t size, root1::MailboxDescriptor notification);
+                   size_t size, root1::MailboxDescriptor notification, uint32_t stream = 0);
     Entry& publish(uint64_t producer, uint32_t layer, uint64_t version, const Json& metadata);
     const Entry* acquire(uint64_t reader, uint32_t layer, uint64_t version, uint64_t generation);
     const Entry& pinned(uint64_t reader, uint32_t layer, uint64_t version) const;
-    void retire(uint32_t layer);
+    void retire(uint32_t layer, uint64_t version);
+    bool expireStreamOffers(Clock::time_point now);
     void detach(uint64_t incarnation);
     Clock::time_point deadline() const;
     Json catalog() const;
@@ -37,6 +42,9 @@ private:
     HubDirectory& directory_;
     // Local custodian only. Remote participants never become ResourceState owners.
     const root1::ParticipantId custodian_;
-    std::map<uint32_t, Entry> entries_;
+    uint64_t lastReservation_;
+    std::set<uint32_t> streams_;
+    using Key = std::pair<uint32_t, uint64_t>; // layer, version
+    std::map<Key, Entry> entries_;
 };
 } // namespace agentc::edict::hub

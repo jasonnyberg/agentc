@@ -85,6 +85,8 @@ TEST_F(HubDirectoryTest, RejectsBrokenOrUnsupportedCatalogWithoutReplacingIt) {
         R"({"version":2,"epoch":1,"revision":1,"state":{}})",
         R"({"version":1,"epoch":-1,"revision":1,"state":{}})",
         R"({"version":1,"epoch":1.0,"revision":1,"state":{}})",
+        R"({"version":1,"epoch":1,"revision":1,"publication_floor":-1,"state":{}})",
+        R"({"version":1,"epoch":1,"revision":1,"publication_floor":"8","state":{}})",
         R"({"version":1,"epoch":1,"revision":1})",
         R"({"version":1,"epoch":18446744073709551615,"revision":1,"state":{}})",
         R"({"version":1,"epoch":1,"revision":18446744073709551615,"state":{}})"}) {
@@ -124,6 +126,23 @@ TEST_F(HubDirectoryTest, CommitRefusesReplacedCatalogSymlink) {
     fs::rename(base / "target", root / "catalog.json");
     owner.commit({{"status", "ok"}});
     EXPECT_EQ(catalog().at("revision"), before.at("revision").get<uint64_t>() + 1);
+}
+
+TEST_F(HubDirectoryTest, CrashPreservesHighestVersionButNotLiveOffers) {
+    EXPECT_EXIT({
+        HubDirectory owner(root);
+        owner.writePublicationManifest(1, 42, "first");
+        owner.writePublicationManifest(2, 11, "late");
+        owner.commit({{"publications", {{"1", {{"version", 42}}}}}});
+        ::_exit(0);
+    }, testing::ExitedWithCode(0), "");
+    {
+        HubDirectory next(root);
+        EXPECT_EQ(next.publicationFloor(), 42u);
+        EXPECT_TRUE(catalog().at("state").empty());
+        EXPECT_EQ(catalog().at("publication_floor"), 42u);
+    }
+    EXPECT_EQ(HubDirectory(root).publicationFloor(), 42u);
 }
 
 TEST_F(HubDirectoryTest, CrashLeavesOldSlabsAndDefinitionsIntact) {

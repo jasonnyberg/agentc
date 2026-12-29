@@ -1,0 +1,14 @@
+# Only this route replaces the previous offer. The reader requests v2 after mapping v1.
+[{
+  "services":[
+    {"id":"producer","entry":"replace_producer.edict","input":{"first":"AAAA","second":"BBBB"}},
+    {"id":"reader","entry":"pin_reader.edict","input":{"offset":"16380","length":"4"}}
+  ],
+  "routes":[
+    {"from":"producer","to":"reader","op":"sample","publication":true,"replace":true},
+    {"from":"reader","to":"producer","op":"next"}
+  ]
+}] from_json! @topology
+[ {"action":"start"} ] @on.ready
+[ {"action":"stop"} ] @on.complete
+[ {"action":"fail"} ] @on.exit

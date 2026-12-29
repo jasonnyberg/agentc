@@ -1,0 +1,35 @@
+"" @workspace.first
+"" @workspace.tail
+"" @workspace.released
+[ {"action":"none"} ] @on.start
+[
+    @key
+    {"action":"slice"} @out
+    key @out.view seed.offset @out.offset seed.length @out.length
+    out
+] @word.read
+[
+    workspace.first test &
+        workspace < event.view @second > /
+        word.read(workspace.first)
+    |
+        workspace < event.view /@first > /
+        {"action":"send","to":"producer","op":"next"}
+] @on.publication
+[
+    workspace.tail test &
+        workspace < workspace.tail "|" concat! event.payload concat! @result > /
+        {"action":"release"} @out workspace.first @out.view out
+    |
+        workspace < event.payload /@tail > /
+        word.read(workspace.second)
+] @on.slice
+[
+    workspace.released test &
+        {"action":"complete"} @out workspace.result @out.payload out
+    |
+        workspace < "yes" /@released > /
+        {"action":"release"} @out workspace.second @out.view out
+] @on.released
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop

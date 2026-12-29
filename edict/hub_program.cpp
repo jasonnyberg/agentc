@@ -103,13 +103,15 @@ json HubProgram::topology() const {
     auto data = json::parse(toJson(field(impl_->root, "topology")));
     if (!data.is_object()) throw std::runtime_error("hub: expected a topology object");
     // Edict's JSON bridge represents scalar booleans as strings. Convert
-    // only the route flag, not arbitrary service input or payload strings.
+    // only route flags, not arbitrary service input or payload strings.
     auto routes = data.find("routes");
     if (routes != data.end() && routes->is_array()) {
         for (auto& route : *routes) {
-            auto reply = route.find("reply");
-            if (reply != route.end() && (*reply == "true" || *reply == "false"))
-                *reply = (*reply == "true");
+            for (const auto* key : {"reply", "publication", "replace"}) {
+                auto flag = route.find(key);
+                if (flag != route.end() && (*flag == "true" || *flag == "false"))
+                    *flag = (*flag == "true");
+            }
         }
     }
     return data;

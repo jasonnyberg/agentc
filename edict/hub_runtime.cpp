@@ -12,7 +12,6 @@
 #include <limits.h>
 #include <map>
 #include <poll.h>
-#include <set>
 #include <signal.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
@@ -139,13 +138,16 @@ public:
             auto op = route.at("op").get<std::string>();
             const auto reply = route.value("reply", Json(false));
             const auto publication = route.value("publication", Json(false));
+            const auto replace = route.value("replace", Json(false));
             const auto key = std::make_tuple(from, to, op);
             if (!services.count(from) || !services.count(to) || !HubDirectory::validId(op) ||
-                !reply.is_boolean() || (!publication.is_boolean() && publication != "true" && publication != "false"))
+                !reply.is_boolean() || !publication.is_boolean() || !replace.is_boolean() ||
+                (replace == true && publication != true))
                 throw std::runtime_error("invalid hub route");
-            if (publication == true || publication == "true") {
-                if (reply == true || !publicationGrants.insert(key).second)
+            if (publication == true) {
+                if (reply == true || publicationGrants.count(key))
                     throw std::runtime_error("invalid or duplicate publication route");
+                publicationGrants.emplace(key, replace == true ? publications.leaseStream() : 0);
             } else if (!grants.emplace(key, reply.get<bool>()).second)
                 throw std::runtime_error("invalid or duplicate hub route");
         }
@@ -177,9 +179,10 @@ private:
     Json state;
     std::map<std::string, Service> services;
     std::map<std::tuple<std::string, std::string, std::string>, bool> grants;
-    std::set<std::tuple<std::string, std::string, std::string>> publicationGrants;
+    // Zero requests a fresh one-shot layer; nonzero layers belong to one route.
+    std::map<std::tuple<std::string, std::string, std::string>, uint32_t> publicationGrants;
     std::map<uint64_t, Request> outstanding;
-    uint64_t nextIncarnation = 0, nextCorrelation = 0;
+    uint64_t nextIncarnation = 0, nextCorrelation = store.publicationFloor();
     bool stopping = false;
 
     Channel channel(const Service& s) const { return {s.control.get(), store.epoch(), s.incarnation}; }
@@ -252,6 +255,11 @@ private:
         channel(s).send(event);
     }
 
+    uint64_t allocateCorrelation() {
+        if (nextCorrelation == UINT64_MAX) throw std::overflow_error("hub correlation space exhausted");
+        return ++nextCorrelation;
+    }
+
     void route(Service& from, const Json& body, uint64_t correlation, bool reply) {
         Service* to = nullptr;
         std::string op;
@@ -264,7 +272,7 @@ private:
         } else {
             op = body.at("op").get<std::string>();
             const auto target = body.at("to").get<std::string>();
-            correlation = ++nextCorrelation;
+            correlation = allocateCorrelation();
             const auto grant = grants.find({from.id, target, op});
             if (grant == grants.end()) return error(from, "denied", correlation);
             to = &services.at(target);
@@ -289,13 +297,15 @@ private:
         const auto target = frame.at("to").get<std::string>();
         const auto op = frame.at("op").get<std::string>();
         const auto request = frame.at("request").get<uint64_t>();
-        if (!publicationGrants.count({s.id, target, op})) return error(s, "denied", request, true);
+        const auto grant = publicationGrants.find({s.id, target, op});
+        if (grant == publicationGrants.end()) return error(s, "denied", request, true);
         auto& to = services.at(target);
         if (to.phase != Phase::Running) return error(s, "unavailable", request, true);
         root1::MailboxDescriptor d;
-        d.correlationId = ++nextCorrelation;
+        d.correlationId = allocateCorrelation();
         if (!encodeMessage(d, s.participant, s.id, op, "", false)) return error(s, "operation_too_long", request, true);
-        const auto* item = publications.reserve(s.incarnation, to.incarnation, target, frame.at("size").get<size_t>(), d);
+        const auto* item = publications.reserve(s.incarnation, to.incarnation, target,
+                                                frame.at("size").get<size_t>(), d, grant->second);
         if (!item) return error(s, "would_block", request, true);
         channel(s).send({{"kind", "stage"}, {"request", request}, {"layer", item->notification.payloadHandle.layerId},
                          {"publication", item->version}}, {item->backing.get()});
@@ -314,7 +324,7 @@ private:
             checkpoint("running"); // visibility must precede notification
             item.notification.sequence = to.sequence + 1;
             if (!broker.sendMailboxDescriptor(to.participant, item.notification)) {
-                publications.retire(layer);
+                publications.retire(layer, version);
                 checkpoint("running");
                 return error(s, "would_block", version);
             }
@@ -335,7 +345,7 @@ private:
                     {"dev", frame.at("dev")}, {"ino", frame.at("ino")}, {"size", frame.at("size")}});
         } else if (kind == "release") {
             publications.pinned(s.incarnation, layer, version);
-            publications.retire(layer);
+            publications.retire(layer, version);
             report({{"kind", "released"}, {"pid", s.pid}, {"layer", layer}, {"version", version}});
             channel(s).send({{"kind", "released"}, {"view", std::to_string(version)}});
         } else throw std::runtime_error("unknown publication command");
@@ -393,7 +403,14 @@ private:
 
     void pump() {
         auto deadline = publications.deadline();
-        if (deadline <= Clock::now()) throw std::runtime_error("hub publication transfer timed out");
+        const auto now = Clock::now();
+        if (deadline <= now) {
+            // Supersedable offers can age out like a replacement. A delayed
+            // reader gets stale_publication; writable stages still fail closed.
+            if (publications.expireStreamOffers(now)) checkpoint("running");
+            deadline = publications.deadline();
+            if (deadline <= now) throw std::runtime_error("hub publication transfer timed out");
+        }
         for (auto& [id, s] : services) {
             if (s.phase == Phase::Hello || s.phase == Phase::Loading) {
                 if (s.deadline <= Clock::now()) throw std::runtime_error(id + ": startup timeout");

@@ -1,0 +1,10 @@
+[
+    @unit
+    {"action":"publish","to":"reader","op":"sample","repeat":"4096"} @out
+    unit @out.payload
+    out
+] @word.offer
+[ word.offer(seed.first) ] @on.start
+[ word.offer(seed.second) ] @on.message
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop

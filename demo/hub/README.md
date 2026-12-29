@@ -66,14 +66,40 @@ closing its FD, releases the mapping, then reports `262144:ABCDEFGH`.
   decimal byte `offset` and `length`; `on.slice` receives `view` and `payload`.
   Request valid UTF-8 text boundaries, up to 4096 bytes and 16 chained slices.
   `release` invalidates the view; `on.released` runs after broker acknowledgment.
-- One new layer per delivery. Up to 8 MiB each, 32 MiB total, 64 live deliveries
-  and eight per reader. Staging and acquisition each have a five-second deadline;
-  a timed-out transfer currently fails the group. Pins last until release or exit.
-- `$hub/publications/<epoch>/<layer>.json` is a historical manifest, not access
+- By default each delivery gets a new layer. Limits: 8 MiB each, 32 MiB total,
+  64 live deliveries and eight per reader, including all retained versions.
+  Staging and acquisition each have a five-second deadline. A staging timeout
+  or unclaimed one-shot timeout fails the group. Pins last until release or exit.
+- `$hub/publications/<epoch>/<layer>-<version>.json` is a historical manifest, not access
   to a payload. The sealed memfd is transient; no payload recovery after restart.
   The catalog lists unclaimed offers only. FNV detects accidental corruption,
   not hostile changes. Computing digests scans mapped bytes; only small slices
   are materialized in the receiving Edict VM.
+
+## Replacement while pinned
+
+```sh
+hub=$(mktemp -d "${TMPDIR:-/tmp}/edict-replace.XXXXXXXX")
+./build/edict/edict --hub "$hub" demo/hub/replacement.edict
+./build/edict/edict --hub "$hub" demo/hub/replacement.edict
+```
+
+Set `"publication":true,"replace":true` on a root route to lease a stable layer
+for that producer, reader and operation during the hub epoch. Each version has
+its own sealed backing and single-use grant. The demo reader saves its first
+view, requests a replacement on a separate inline route, and only then slices
+both views. Expect `AAAA|BBBB` and two releases. Both `published` events name
+the same layer but different inodes; each `mapped` event matches its producer.
+
+- Staging does not hide a current offer. A successful replacement supersedes
+  an unclaimed offer. An unclaimed replacement-route offer also expires after
+  five seconds. A delayed acquisition gets `stale_publication` in `on.error`;
+  handle that event if the producer may outpace the reader. Neither withdrawal
+  nor producer exit revokes an existing mapping.
+- Versions share the hub correlation sequence, so gaps are normal. The atomic
+  catalog stores `publication_floor` across shutdown and restart, even with no
+  visible offers. New versions exceed that floor. Layer assignments are local
+  to the hub epoch, and no old offer, view or payload is restored.
 
 ## Adding a service
 

@@ -293,6 +293,8 @@ public:
     bool registerPublication(const PublicationDescriptor& publication,
                              std::string* error = nullptr);
     std::optional<PublicationDescriptor> lookupPublication(PublicationLayerId layerId) const;
+    // Remove only the named offer, retaining the lease and its epoch floor.
+    bool withdrawPublication(PublicationLayerId layerId, ParticipantId owner, uint64_t epoch);
     bool retirePublication(PublicationLayerId layerId, ParticipantId owner);
     std::vector<PublicationLayerId> recoverExpiredPublicationLeases(uint64_t nowTick);
 
@@ -334,6 +336,7 @@ private:
     struct PublicationLeaseRecord {
         ParticipantId owner = 0;
         uint64_t expiresAtTick = 0;
+        uint64_t epochFloor = 0;
     };
 
     bool isValidParticipantLocked(ParticipantId participant) const;

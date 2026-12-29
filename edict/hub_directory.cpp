@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "hub_directory.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <filesystem>
 #include <stdexcept>
@@ -116,6 +117,7 @@ json readCatalog(int root) {
         !doc.at("version").is_number_unsigned() || doc.at("version") != 1 ||
         !doc.contains("epoch") || !doc.at("epoch").is_number_unsigned() || doc.at("epoch") == 0 ||
         !doc.contains("revision") || !doc.at("revision").is_number_unsigned() || doc.at("revision") == 0 ||
+        (doc.contains("publication_floor") && !doc.at("publication_floor").is_number_unsigned()) ||
         !doc.contains("state")) {
         throw std::runtime_error("hub: malformed or unsupported catalog");
     }
@@ -134,10 +136,10 @@ void writeSynced(int fd, const std::string& bytes) {
     syncFd(fd);
 }
 
-void writeCatalog(int root, uint64_t epoch, uint64_t& revision, const json& state) {
+void writeCatalog(int root, uint64_t epoch, uint64_t& revision, uint64_t publicationFloor, const json& state) {
     if (revision == UINT64_MAX) throw std::overflow_error("hub: revision exhausted");
     const auto bytes = json{{"version", 1}, {"epoch", epoch}, {"revision", revision + 1},
-                            {"state", state}}.dump();
+                            {"publication_floor", publicationFloor}, {"state", state}}.dump();
     if (bytes.size() > maxCatalogBytes) throw std::runtime_error("hub: oversized catalog");
 
     // Never reopen or truncate a temporary left behind by a crashed owner.
@@ -180,6 +182,7 @@ HubDirectory::HubDirectory(const std::string& path) {
         if (previous == UINT64_MAX) throw std::overflow_error("hub: epoch exhausted");
         epoch_ = previous + 1;
         revision_ = prior.at("revision").get<uint64_t>();
+        publicationFloor_ = prior.value("publication_floor", uint64_t{0});
     }
     directoryAt(root.fd, "applications", true);
     auto coordination = directoryAt(root.fd, "coordination", true);
@@ -191,7 +194,7 @@ HubDirectory::HubDirectory(const std::string& path) {
     if (errno != ENOENT) fail("check epoch");
     // Prior live bindings are not evidence of liveness. Reserve this epoch
     // durably before creating any artifacts named after it.
-    writeCatalog(root.fd, epoch_, revision_, json::object());
+    writeCatalog(root.fd, epoch_, revision_, publicationFloor_, json::object());
     if (::mkdirat(coordination.fd, epochName.c_str(), 0700) != 0) fail("create fresh epoch");
     syncFd(coordination.fd);
     root_ = root.release();
@@ -206,7 +209,7 @@ HubDirectory::~HubDirectory() {
 void HubDirectory::commit(const json& state) {
     std::lock_guard<std::mutex> guard(commitMutex_);
     privateFile(root_, catalogName, O_RDONLY | O_NONBLOCK);
-    writeCatalog(root_, epoch_, revision_, state);
+    writeCatalog(root_, epoch_, revision_, publicationFloor_, state);
 }
 
 bool HubDirectory::validId(const std::string& id) {
@@ -234,15 +237,19 @@ int HubDirectory::createInbox(uint64_t incarnation) {
     return inbox.release();
 }
 
-std::string HubDirectory::writePublicationManifest(uint32_t layer, const std::string& bytes) {
+std::string HubDirectory::writePublicationManifest(uint32_t layer, uint64_t version, const std::string& bytes) {
+    std::lock_guard<std::mutex> guard(commitMutex_);
     const auto epoch = std::to_string(epoch_);
-    const auto name = std::to_string(layer) + ".json";
+    const auto name = std::to_string(layer) + "-" + std::to_string(version) + ".json";
     auto publications = directoryAt(root_, "publications", true);
     auto dir = directoryAt(publications.fd, epoch, true);
     auto file = privateFile(dir.fd, name, O_CREAT | O_EXCL | O_WRONLY);
     writeSynced(file.fd, bytes);
     syncFd(dir.fd);
     syncFd(publications.fd);
+    // Versions share the hub's correlation space. Independent producers can
+    // finish out of order, so a late commit must never lower the restart floor.
+    publicationFloor_ = std::max(publicationFloor_, version);
     return "/proc/self/fd/" + std::to_string(root_) + "/publications/" + epoch + "/" + name;
 }
 

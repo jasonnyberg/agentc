@@ -1074,8 +1074,7 @@ bool Root1ResourceBroker::registerPublication(const PublicationDescriptor& publi
         return fail("publication owner is not an active participant");
     }
 
-    auto current = publications_.find(publication.layerId);
-    if (current != publications_.end() && publication.epoch <= current->second.epoch) {
+    if (publication.epoch <= leaseIt->second.epochFloor) {
         return fail("publication epoch is stale");
     }
 
@@ -1084,6 +1083,7 @@ bool Root1ResourceBroker::registerPublication(const PublicationDescriptor& publi
         stored.rootHandle.layerId = stored.layerId;
     }
     publications_[publication.layerId] = std::move(stored);
+    leaseIt->second.epochFloor = publication.epoch;
     if (error) {
         error->clear();
     }
@@ -1104,6 +1104,16 @@ std::optional<PublicationDescriptor> Root1ResourceBroker::lookupPublication(Publ
         return std::nullopt;
     }
     return it->second;
+}
+
+bool Root1ResourceBroker::withdrawPublication(PublicationLayerId layerId, ParticipantId owner, uint64_t epoch) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = publications_.find(layerId);
+    if (it == publications_.end() || it->second.owner != owner || it->second.epoch != epoch) {
+        return false;
+    }
+    publications_.erase(it);
+    return true;
 }
 
 bool Root1ResourceBroker::retirePublication(PublicationLayerId layerId, ParticipantId owner) {

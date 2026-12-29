@@ -1,6 +1,6 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 5a single-reader transfer verified; phase 5b pending, 2026-12-29
+**Status**: ACTIVE — phase 5b single-reader replacement verified; phase 6 pending, 2026-12-29
 
 ## Objective
 
@@ -17,12 +17,21 @@ A root Edict program starts independent long-lived Edict programs and authorizes
 - [x] Hardening: repeated failure/replacement, full remote inbox with another reader progressing, descriptor cleanup and blocked output checks.
 - [ ] Additional hardening: stress the whole Edict pump against a stalled handler (native inbox saturation is not a whole-service load test).
 - [x] Phase 5a: explicit root grant, sealed producer backing, G106 advertisement, independent reader mapping, bounded slice and release.
-- [ ] Phase 5b: replacement and withdrawal while pinned, durable version floors, stale reacquisition and crash/expiry coverage.
+- [x] Phase 5b: replacement and withdrawal while pinned, durable version floors, stale reacquisition and crash/expiry coverage.
 - [ ] Later (phases 6–7): grant recovery, independent attachment, measurements and extension examples.
 
 ## Progress
 
 ### 2026-12-29
+
+#### Phase 5b — replacement while pinned
+
+- `build/edict/edict --hub "$hub" demo/hub/replacement.edict` twice in one fresh private directory: same layer, different sealed inodes, two mappings before either release, `AAAA|BBBB` both times. Versions 1/3 then 4/6; final `publication_floor=6`, stopped, no live bindings or offers. Before the change the same script returned the same text but used two layers and had no floor.
+- `publication:true,replace:true` opts one route into a lease for the hub epoch. Exact withdrawal retains the lease floor. Each pin counts against quota and survives producer detach. The catalog carries a global high-water mark across restarts because versions share the correlation sequence. Neither ephemeral payloads nor route-to-layer assignments are durable. Default one-shot grants remain separate. See `demo/hub/README.md`.
+- Live probes with temporary demo variants (not CTest): stopped the reader after `next`, observed offer withdrawal after 5.06 s while the hub stayed running, then `stale_publication`, a successful `AAAA` slice and release of v1. Separately killed the producer while stopped with an 8 MiB writable shared staging map. Root reaped status 9, restarted incarnation 3, skipped the interrupted version and published version 4 on a fresh inode. The original reader released versions 1 and 4; only those manifests existed.
+- Automated checks: 52 hub and 35 Root1 tests passed; 10 focused cases (replacement process, publication suite and catalog crash) passed 20 repetitions. Full `/usr/bin/ctest --test-dir build -j4 --timeout 150` passed 9/9 (local TinyCC on, install off). Writable-stage and one-shot timeouts still fail the group. Phase 6 starts with `RemoteGrantCannotDisappear`; independent attachment and mutable resource recovery are not implemented by this slice.
+
+#### Phase 5a — historical baseline
 
 - `build/edict/edict --hub "$(mktemp -d)" demo/hub/publication.edict`: producer and reader reported distinct PIDs, identical device/inode and 262144-byte extent. Reader closed the FD, sliced its retained read-only mapping, released it and completed with `262144:ABCDEFGH`. Both exited 0. A normal send route alone was denied. See `demo/hub/README.md`.
 - Root1 leases each fresh logical layer to a local custodian. Remote high-bit participant IDs stay out of resource words. G106 validates typed v1 manifests; ring carries handle, generation and version, no inline bytes. Producer fills a sized memfd, Root1 seals writes and verifies metadata, recipient receives a read-only FD. Digest checks scan bytes without forwarding a payload through the root VM. The catalog lists only unclaimed offers. Manifests are historical, not durable payloads.

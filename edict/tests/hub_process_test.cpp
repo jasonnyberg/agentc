@@ -103,6 +103,51 @@ TEST_F(HubProcessTest, MappedReaderSeesProducerBacking) {
     EXPECT_LT(Json(trace).dump().size(), 4096u);
 }
 
+TEST_F(HubProcessTest, PublicationReplacementAcrossRestarts) {
+    const auto source = fs::path(TEST_EDICT_SOURCE_DIR) / "../demo/hub";
+    fs::copy_file(source / "replacement.edict", base / "root.edict");
+    for (auto name : {"replace_producer.edict", "pin_reader.edict"}) fs::copy_file(source / name, base / name);
+    uint64_t floor = 0;
+    for (unsigned epoch : {1u, 2u}) {
+        ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+        const auto published = events("published"), mapped = events("mapped"), released = events("released");
+        ASSERT_EQ(published.size(), 2u);
+        ASSERT_EQ(mapped.size(), 2u);
+        ASSERT_EQ(released.size(), 2u);
+        std::vector<std::string> order;
+        for (const auto& event : trace) {
+            const auto kind = event.at("kind").get<std::string>();
+            if (kind == "published" || kind == "mapped" || kind == "released") order.push_back(kind);
+        }
+        EXPECT_EQ(order, (std::vector<std::string>{"published", "mapped", "published", "mapped", "released", "released"}));
+        EXPECT_EQ(published[0].at("layer"), published[1].at("layer"));
+        EXPECT_NE(published[0].at("ino"), published[1].at("ino"));
+        EXPECT_EQ(mapped[0].at("pid"), mapped[1].at("pid"));
+        for (size_t i : {0u, 1u}) {
+            EXPECT_NE(published[i].at("pid"), mapped[i].at("pid"));
+            for (auto key : {"layer", "version", "ino", "dev", "size"})
+                EXPECT_EQ(published[i].at(key), mapped[i].at(key)) << key;
+            EXPECT_EQ(released[i].at("version"), mapped[i].at("version"));
+            EXPECT_GT(mapped[i].at("version").get<uint64_t>(), floor);
+            floor = mapped[i].at("version");
+        }
+        ASSERT_EQ(events("complete").size(), 1u);
+        EXPECT_EQ(events("complete").front().at("payload"), "AAAA|BBBB");
+        const auto doc = catalog();
+        EXPECT_EQ(doc.at("epoch"), epoch);
+        EXPECT_TRUE(doc.at("state").at("publications").empty());
+        EXPECT_EQ(doc.at("publication_floor"), floor);
+    }
+}
+
+TEST_F(HubProcessTest, ReplacementRequiresPublicationPermission) {
+    publicationDemo();
+    changeRoot(R"("publication":true)", R"("replace":true)");
+    EXPECT_EQ(runHub(), 1);
+    EXPECT_TRUE(events("ready").empty());
+    EXPECT_TRUE(events("published").empty());
+}
+
 TEST_F(HubProcessTest, PublicationBurstResumesAfterStagingGrant) {
     // Hold all five requests behind the START barrier. The fifth must stay
     // in the inbox until one of the first four staging requests is answered.

@@ -1,7 +1,10 @@
 #include "edict/hub_publication.h"
 #include "edict/hub_payload.h"
+#include <csignal>
+#include <fcntl.h>
 #include <filesystem>
 #include <gtest/gtest.h>
+#include <sys/mman.h>
 
 namespace agentc::edict::hub {
 namespace {
@@ -22,11 +25,18 @@ protected:
         store.reset();
         std::filesystem::remove_all(path);
     }
-    HubPublications::Entry* reserve(uint64_t version) {
+    HubPublications::Entry* reserve(uint64_t version, uint32_t stream = 0, uint64_t producer = 7) {
         root1::MailboxDescriptor message;
         EXPECT_TRUE(encodeMessage(message, 42, "producer", "op", "", false));
         message.correlationId = version;
-        return grants->reserve(7, 8, "reader", 16384, message);
+        return grants->reserve(producer, 8, "reader", 16384, message, stream);
+    }
+    Json offer(uint32_t stream, uint64_t version, const std::string& unit, uint64_t producer = 7) {
+        auto* item = reserve(version, stream, producer);
+        if (!item) throw std::runtime_error("unexpected publication backpressure");
+        auto meta = writePayload(item->backing.get(), unit, 4096);
+        grants->publish(producer, stream, version, meta);
+        return meta;
     }
 };
 
@@ -56,6 +66,125 @@ TEST_F(HubPublicationTest, BoundToProducerReaderAndVersion) {
     EXPECT_EQ(reader.slice(16380, 4), "abcd");
     grants->detach(8);
     EXPECT_THROW(grants->pinned(8, layer, 11), std::out_of_range);
+}
+
+TEST_F(HubPublicationTest, RetireWhilePinned) {
+    const auto layer = grants->leaseStream();
+    const auto first = offer(layer, 1, "abcd");
+    auto* pin = grants->acquire(8, layer, 1, 7);
+    ASSERT_NE(pin, nullptr);
+    PayloadView reader(pin->backing.get(), first);
+    const auto second = offer(layer, 2, "wxyz");
+    EXPECT_NE(first.at("ino"), second.at("ino"));
+    ASSERT_TRUE(broker.lookupPublication(layer));
+    EXPECT_EQ(broker.lookupPublication(layer)->epoch, 2u);
+    EXPECT_EQ(grants->catalog().at(std::to_string(layer)).at("version"), 2);
+    EXPECT_FALSE(grants->acquire(8, layer, 1, 7));
+    EXPECT_FALSE(grants->acquire(9, layer, 2, 7));
+    EXPECT_EQ(reader.slice(16380, 4), "abcd");
+    grants->retire(layer, 2);
+    EXPECT_FALSE(broker.lookupPublication(layer));
+    EXPECT_FALSE(grants->acquire(8, layer, 2, 7));
+    EXPECT_THROW(reserve(2, layer), std::invalid_argument);
+    EXPECT_NO_THROW(grants->pinned(8, layer, 1));
+    EXPECT_EQ(reader.slice(16380, 4), "abcd");
+    offer(layer, 3, "efgh");
+    grants->retire(layer, 1);
+    EXPECT_THROW(grants->pinned(8, layer, 1), std::out_of_range);
+    ASSERT_NE(grants->acquire(8, layer, 3, 7), nullptr);
+    EXPECT_EQ(reader.slice(16380, 4), "abcd"); // the consumer, not Root1, owns this mapping
+}
+
+TEST_F(HubPublicationTest, SupersededOffersAndLateStagesCannotResurface) {
+    const auto layer = grants->leaseStream();
+    offer(layer, 1, "abcd");
+    auto* late = reserve(2, layer);
+    ASSERT_NE(late, nullptr);
+    auto meta = writePayload(late->backing.get(), "late", 4096);
+    ASSERT_TRUE(broker.lookupPublication(layer));
+    ASSERT_EQ(broker.lookupPublication(layer)->epoch, 1u);
+    offer(layer, 3, "next");
+    EXPECT_FALSE(grants->acquire(8, layer, 1, 7));
+    EXPECT_THROW(grants->publish(7, layer, 2, meta), std::runtime_error);
+    grants->retire(layer, 2);
+    EXPECT_NE(grants->acquire(8, layer, 3, 7), nullptr);
+    EXPECT_EQ(grants->deadline(), HubPublications::Clock::time_point::max());
+    store->commit({{"publications", grants->catalog()}});
+    grants.reset();
+    store.reset();
+    store = std::make_unique<HubDirectory>(path);
+    grants = std::make_unique<HubPublications>(broker, *store);
+    const auto next = grants->leaseStream();
+    EXPECT_THROW(reserve(3, next), std::invalid_argument);
+    EXPECT_NO_THROW(offer(next, 4, "new!"));
+}
+
+TEST_F(HubPublicationTest, PublisherKilledWithWritableStageDoesNotInvalidatePin) {
+    const auto layer = grants->leaseStream();
+    auto meta = offer(layer, 1, "good");
+    auto* pin = grants->acquire(8, layer, 1, 7);
+    ASSERT_NE(pin, nullptr);
+    PayloadView reader(pin->backing.get(), meta);
+    auto* stage = reserve(2, layer);
+    ASSERT_NE(stage, nullptr);
+    const int fd = stage->backing.get();
+    // Fork with a real writable mapping; die before submitting the commit.
+    ASSERT_EXIT({
+        void* p = mmap(nullptr, 16384, PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p == MAP_FAILED) _exit(1);
+        static_cast<char*>(p)[0] = 'X';
+        raise(SIGKILL);
+    }, testing::KilledBySignal(SIGKILL), "");
+    char byte = 0;
+    ASSERT_EQ(pread(fd, &byte, 1, 0), 1);
+    EXPECT_EQ(byte, 'X');
+    grants->detach(7);
+    EXPECT_EQ(fcntl(fd, F_GETFD), -1);
+    EXPECT_EQ(errno, EBADF);
+    EXPECT_TRUE(grants->catalog().empty());
+    EXPECT_FALSE(broker.lookupPublication(layer));
+    EXPECT_EQ(grants->deadline(), HubPublications::Clock::time_point::max());
+    EXPECT_NO_THROW(grants->pinned(8, layer, 1));
+    offer(layer, 3, "next", 9);
+    EXPECT_FALSE(grants->acquire(8, layer, 3, 7));
+    EXPECT_NE(grants->acquire(8, layer, 3, 9), nullptr);
+    EXPECT_EQ(reader.slice(0, 4), "good");
+    grants->detach(8);
+    EXPECT_THROW(grants->pinned(8, layer, 1), std::out_of_range);
+    EXPECT_THROW(grants->pinned(8, layer, 3), std::out_of_range);
+}
+
+TEST_F(HubPublicationTest, StreamOfferExpiryKeepsOlderPinAndAllowsNewVersion) {
+    const auto layer = grants->leaseStream();
+    const auto meta = offer(layer, 1, "hold");
+    auto* pin = grants->acquire(8, layer, 1, 7);
+    ASSERT_NE(pin, nullptr);
+    PayloadView reader(pin->backing.get(), meta);
+    offer(layer, 2, "late");
+    const auto expires = grants->deadline();
+    ASSERT_NE(expires, HubPublications::Clock::time_point::max());
+    EXPECT_FALSE(grants->expireStreamOffers(expires - HubPublications::Clock::duration(1)));
+    EXPECT_TRUE(grants->expireStreamOffers(expires));
+    EXPECT_TRUE(grants->catalog().empty());
+    EXPECT_FALSE(broker.lookupPublication(layer));
+    EXPECT_FALSE(grants->acquire(8, layer, 2, 7));
+    EXPECT_NO_THROW(grants->pinned(8, layer, 1));
+    EXPECT_EQ(reader.slice(0, 4), "hold");
+    offer(layer, 3, "next");
+    EXPECT_NE(grants->acquire(8, layer, 3, 7), nullptr);
+}
+
+TEST_F(HubPublicationTest, SlowReaderPinsCountAgainstQuotaAcrossVersions) {
+    const auto layer = grants->leaseStream();
+    for (unsigned i = 1; i <= 8; ++i) {
+        offer(layer, i, "hold");
+        ASSERT_NE(grants->acquire(8, layer, i, 7), nullptr);
+    }
+    EXPECT_EQ(reserve(9, layer), nullptr);
+    grants->retire(layer, 4);
+    EXPECT_NE(reserve(10, layer), nullptr);
+    EXPECT_NO_THROW(grants->pinned(8, layer, 8));
+    EXPECT_EQ(reserve(11, layer), nullptr);
 }
 
 TEST_F(HubPublicationTest, StagingAndOffersWithdrawOnDeathOrTimeout) {

@@ -17,6 +17,10 @@ public:
     HubDirectory& operator=(const HubDirectory&) = delete;
 
     uint64_t epoch() const { return epoch_; }
+    uint64_t publicationFloor() const {
+        std::lock_guard<std::mutex> guard(commitMutex_);
+        return publicationFloor_;
+    }
     void commit(const nlohmann::json& state);
     void define(const std::string& id, const nlohmann::json& definition);
     static bool validId(const std::string& id);
@@ -25,7 +29,8 @@ public:
     // independently opened state lock alive for the entire writer lifetime.
     int createInbox(uint64_t incarnation);
     // Returns a path relative to the pinned root FD for G106 verification.
-    std::string writePublicationManifest(uint32_t layer, const std::string& bytes);
+    // The next catalog commit persists this version even if the offer is gone.
+    std::string writePublicationManifest(uint32_t layer, uint64_t version, const std::string& bytes);
     static int lockState(const std::string& path, const std::string& id);
 
 private:
@@ -33,7 +38,8 @@ private:
     int owner_;
     uint64_t epoch_ = 1;
     uint64_t revision_ = 0;
-    std::mutex commitMutex_;
+    uint64_t publicationFloor_ = 0;
+    mutable std::mutex commitMutex_;
 };
 
 } // namespace agentc::edict::hub

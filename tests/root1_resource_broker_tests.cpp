@@ -821,6 +821,33 @@ TEST(Root1ResourceBrokerTest, RemotePublicationMessagesRequireCurrentLeasedRootA
 #endif
 }
 
+TEST(Root1ResourceBrokerTest, WithdrawalKeepsLeaseAndRejectsReplayedEpochs) {
+#if !defined(__linux__)
+    GTEST_SKIP() << "Root1ResourceBroker prototype requires Linux eventfd/epoll";
+#else
+    Root1ResourceBroker broker;
+    const auto owner = broker.registerParticipant();
+    const auto other = broker.registerParticipant();
+    const auto layer = broker.leasePublicationLayer(owner, 10);
+    const auto first = makePublication(layer, owner, 5);
+    ASSERT_TRUE(broker.registerPublication(first));
+    EXPECT_FALSE(broker.withdrawPublication(layer, other, 5));
+    EXPECT_FALSE(broker.withdrawPublication(layer, owner, 4));
+    ASSERT_TRUE(broker.lookupPublication(layer));
+    ASSERT_TRUE(broker.withdrawPublication(layer, owner, 5));
+    EXPECT_FALSE(broker.lookupPublication(layer));
+    EXPECT_FALSE(broker.registerPublication(first));
+    EXPECT_FALSE(broker.registerPublication(makePublication(layer, owner, 4)));
+    ASSERT_TRUE(broker.registerPublication(makePublication(layer, owner, 6)));
+    EXPECT_FALSE(broker.withdrawPublication(layer, owner, 5));
+    ASSERT_TRUE(broker.lookupPublication(layer));
+    EXPECT_EQ(broker.lookupPublication(layer)->epoch, 6u);
+    EXPECT_EQ(broker.recoverExpiredPublicationLeases(10).size(), 1u);
+    EXPECT_FALSE(broker.lookupPublication(layer));
+    EXPECT_FALSE(broker.registerPublication(makePublication(layer, owner, 7)));
+#endif
+}
+
 TEST(Root1ResourceBrokerTest, ExpiredPublicationLeaseWithdrawsConsumerVisibility) {
 #if !defined(__linux__)
     GTEST_SKIP() << "Root1ResourceBroker prototype requires Linux eventfd/epoll";
