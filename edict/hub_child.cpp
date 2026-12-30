@@ -60,8 +60,10 @@ int serve(const Channel& channel, HubProgram& program, int bell, root1::MailboxR
             auto repeat = decimal(action.value("repeat", "1"));
             if (!repeat || data.empty() || data.size() > kMaxPayloadBytes / repeat)
                 throw std::runtime_error("publication budget exceeded");
-            channel.send({{"kind", "reserve"}, {"request", ++request}, {"size", data.size() * repeat},
-                          {"to", action.at("to")}, {"op", action.at("op")}});
+            Json frame = {{"kind", "reserve"}, {"request", ++request}, {"size", data.size() * repeat},
+                          {"to", action.at("to")}, {"op", action.at("op")}};
+            if (event.at("kind") == "reader_joined") frame["reader_incarnation"] = event.at("reader_incarnation");
+            channel.send(frame);
             writes.emplace(request, PendingWrite{std::move(data), repeat});
             return;
         }
@@ -126,7 +128,8 @@ int serve(const Channel& channel, HubProgram& program, int bell, root1::MailboxR
                 notice["view"] = std::to_string(version);
                 notice["size"] = std::to_string(entry.view->size());
                 callbacks.push_back(std::move(notice));
-            } else if ((kind == "granted" || kind == "queued" || kind == "renewed" ||
+            } else if ((kind == "reader_joined" || kind == "reader_released" ||
+                        kind == "granted" || kind == "queued" || kind == "renewed" ||
                         kind == "resource_released") && started) {
                 callbacks.push_back(event);
             } else if ((kind == "error" || kind == "released") && started) {

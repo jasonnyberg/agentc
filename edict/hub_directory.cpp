@@ -13,7 +13,9 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 namespace agentc::edict::hub {
@@ -192,6 +194,35 @@ void writeCatalog(int root, uint64_t epoch, uint64_t& revision, uint64_t publica
     }
 }
 
+constexpr auto controlName = "control.sock";
+
+sockaddr_un controlAddress(int root) {
+    // Anchor even long directory paths to the verified directory descriptor.
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    const auto path = "/proc/self/fd/" + std::to_string(root) + "/" + controlName;
+    if (path.size() >= sizeof(addr.sun_path)) throw std::runtime_error("hub: control path too long");
+    path.copy(addr.sun_path, path.size());
+    return addr;
+}
+
+Fd controlSocket() {
+    Fd fd(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+    if (fd.fd < 0) fail("create control socket");
+    return fd;
+}
+
+uint64_t socketInode(int root) {
+    struct stat st{};
+    if (::fstatat(root, controlName, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (errno == ENOENT) return 0;
+        fail("inspect control socket");
+    }
+    if (!S_ISSOCK(st.st_mode) || st.st_uid != ::geteuid() || st.st_nlink != 1)
+        throw std::runtime_error("hub: unsafe control socket");
+    return st.st_ino;
+}
+
 Fd application(int root, const std::string& id, bool create) {
     if (!HubDirectory::validId(id)) throw std::invalid_argument("hub: invalid application id");
     auto apps = directoryAt(root, "applications");
@@ -232,8 +263,50 @@ HubDirectory::HubDirectory(const std::string& path) {
 }
 
 HubDirectory::~HubDirectory() {
+    struct stat st{};
+    if (socketInode_ && ::fstatat(root_, controlName, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISSOCK(st.st_mode) && st.st_ino == socketInode_) ::unlinkat(root_, controlName, 0);
     ::close(owner_);
     ::close(root_);
+}
+
+int HubDirectory::listenControl() {
+    if (socketInode_) throw std::logic_error("hub: already listening");
+    const auto address = controlAddress(root_);
+    const auto* addr = reinterpret_cast<const sockaddr*>(&address);
+    if (const auto stale = socketInode(root_)) {
+        // The owner lock is held. Never unlink another live endpoint, a
+        // symlink, or an entry replaced during the liveness check.
+        auto probe = controlSocket();
+        if (::connect(probe.fd, addr, sizeof(address)) == 0 || errno != ECONNREFUSED || socketInode(root_) != stale)
+            throw std::runtime_error("hub: control socket in use");
+        if (::unlinkat(root_, controlName, 0) != 0) fail("remove stale control socket");
+    }
+    auto fd = controlSocket();
+    if (::bind(fd.fd, addr, sizeof(address)) != 0) fail("bind control socket");
+    socketInode_ = socketInode(root_);
+    if (!socketInode_ || ::fchmodat(root_, controlName, 0600, AT_SYMLINK_NOFOLLOW)) fail("protect control socket");
+    if (socketInode(root_) != socketInode_) throw std::runtime_error("hub: control socket changed");
+    if (::listen(fd.fd, 16)) fail("listen control socket");
+    return fd.release();
+}
+
+int HubDirectory::connectControl(const std::string& path, uint64_t& epoch) {
+    auto root = openRoot(path, false);
+    auto lock = privateFile(root.fd, "owner.lock", O_RDONLY | O_NONBLOCK);
+    if (::flock(lock.fd, LOCK_SH | LOCK_NB) == 0 || errno != EWOULDBLOCK)
+        throw std::runtime_error("hub: no active owner");
+    if (!socketInode(root.fd)) throw std::runtime_error("hub: independent admission disabled");
+    const auto address = controlAddress(root.fd);
+    auto fd = controlSocket();
+    if (::connect(fd.fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address))) fail("connect control socket");
+    ucred peer{};
+    socklen_t len = sizeof(peer);
+    if (::getsockopt(fd.fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) || len != sizeof(peer) ||
+        peer.uid != ::geteuid() || peer.pid <= 0)
+        throw std::runtime_error("hub: invalid supervisor identity");
+    epoch = readCatalog(root.fd, true).at("epoch").get<uint64_t>();
+    return fd.release();
 }
 
 void HubDirectory::commit(const json& state) {

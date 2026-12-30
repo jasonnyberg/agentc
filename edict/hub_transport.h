@@ -4,6 +4,7 @@
 #include "../core/root1_resource_broker.h"
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <utility>
 #include <unistd.h>
 
 namespace agentc::edict::hub {
@@ -18,6 +19,7 @@ public:
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
     int get() const { return fd_; }
+    int release() { return std::exchange(fd_, -1); }
     void reset(int fd = -1) {
         if (fd_ >= 0) ::close(fd_);
         fd_ = fd;

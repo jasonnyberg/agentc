@@ -5,6 +5,7 @@
 #include "hub_program.h"
 #include "hub_publication.h"
 #include "hub_resources.h"
+#include "hub_readers.h"
 #include "hub_transport.h"
 
 #include <chrono>
@@ -161,6 +162,12 @@ public:
         for (const auto& [id, service] : services) ids.insert(id);
         leases.configure(resources, ids);
         state = {{"services", definitions}, {"routes", routes}, {"resources", resources}};
+        if (topology.contains("readers")) {
+            readers.configure(topology.at("readers"), ids);
+            state["readers"] = topology.at("readers");
+        }
+        readers.checkpoint = [this] { checkpoint("running"); };
+        readers.report = [this](const Json& event) { report(event); };
         if (topology.contains("request_id")) {
             // The receipt covers durable declarations only. Starting live
             // services always requires a new epoch, even on a retry.
@@ -178,10 +185,12 @@ public:
         try {
             for (auto& [id, service] : services) launch(service);
             while (!stopping) pump();
+            readers.closeAll();
             stopChildren();
             checkpoint("stopped");
             return 0;
         } catch (...) {
+            readers.closeAll();
             for (auto& [id, service] : services) if (service.pid > 0) retire(service, true);
             checkpoint("failed");
             throw;
@@ -197,6 +206,7 @@ private:
     // Declared before services: state words must outlive every detach.
     HubResources leases{broker, store.epoch()};
     Fd epoll;
+    HubReaders readers{store, broker, publications};
     Json state;
     std::map<std::string, Service> services;
     std::map<std::tuple<std::string, std::string, std::string>, bool> grants;
@@ -211,6 +221,7 @@ private:
         state["publications"] = publications.catalog();
         state["owners"] = leases.owners();
         state["live"] = Json::object();
+        readers.appendLive(state["live"]);
         state["status"] = status;
         for (const auto& [id, s] : services) {
             if (s.pid > 0 && s.phase == Phase::Running)
@@ -269,6 +280,7 @@ private:
         }
         checkpoint("running");
         for (auto* peer : starting) channel(*peer).send({{"kind", "start"}});
+        if (readers.start(epoll.get())) report({{"kind", "listening"}, {"epoch", store.epoch()}});
     }
 
     void error(Service& s, const std::string& reason, uint64_t correlation, bool reservation = false) {
@@ -321,14 +333,23 @@ private:
         const auto op = frame.at("op").get<std::string>();
         const auto request = frame.at("request").get<uint64_t>();
         const auto grant = publicationGrants.find({s.id, target, op});
-        if (grant == publicationGrants.end()) return error(s, "denied", request, true);
-        auto& to = services.at(target);
-        if (to.phase != Phase::Running) return error(s, "unavailable", request, true);
+        uint64_t recipient;
+        uint32_t stream = 0;
+        if (frame.contains("reader_incarnation")) {
+            recipient = readers.destination(s.id, target, op, frame.at("reader_incarnation"));
+            if (!recipient) return error(s, "peer_lost", request, true);
+        } else {
+            if (grant == publicationGrants.end()) return error(s, "denied", request, true);
+            auto& to = services.at(target);
+            if (to.phase != Phase::Running) return error(s, "unavailable", request, true);
+            recipient = to.incarnation;
+            stream = grant->second;
+        }
         root1::MailboxDescriptor d;
         d.correlationId = allocateCorrelation();
         if (!encodeMessage(d, s.participant, s.id, op, "", false)) return error(s, "operation_too_long", request, true);
-        const auto* item = publications.reserve(s.incarnation, to.incarnation, target,
-                                                frame.at("size").get<size_t>(), d, grant->second);
+        const auto* item = publications.reserve(s.incarnation, recipient, target,
+                                                frame.at("size").get<size_t>(), d, stream);
         if (!item) return error(s, "would_block", request, true);
         channel(s).send({{"kind", "stage"}, {"request", request}, {"layer", item->notification.payloadHandle.layerId},
                          {"publication", item->version}}, {item->backing.get()});
@@ -342,17 +363,24 @@ private:
         if (kind == "publish") {
             auto* item = publications.publish(s.incarnation, layer, version, frame.at("metadata"));
             if (!item) return error(s, "peer_lost", version);
-            auto& to = services.at(item->target);
-            if (to.phase != Phase::Running || to.incarnation != item->reader)
-                throw std::runtime_error("publication reader changed");
             checkpoint("running"); // visibility must precede notification
-            item->notification.sequence = to.sequence + 1;
-            if (!broker.sendMailboxDescriptor(to.participant, item->notification)) {
+            const auto target = services.find(item->target);
+            bool sent;
+            if (target == services.end()) {
+                sent = readers.deliver(*item);
+            } else {
+                auto& to = target->second;
+                if (to.phase != Phase::Running || to.incarnation != item->reader)
+                    throw std::runtime_error("publication reader changed");
+                item->notification.sequence = to.sequence + 1;
+                sent = broker.sendMailboxDescriptor(to.participant, item->notification);
+                if (sent) ++to.sequence;
+            }
+            if (!sent) {
                 publications.retire(layer, version);
                 checkpoint("running");
                 return error(s, "would_block", version);
             }
-            ++to.sequence;
             report({{"kind", "published"}, {"pid", s.pid}, {"layer", layer}, {"version", version},
                     {"dev", item->metadata.at("dev")}, {"ino", item->metadata.at("ino")}, {"size", item->size}});
         } else if (kind == "acquire") {
@@ -431,6 +459,7 @@ private:
         epoll_ctl(epoll.get(), EPOLL_CTL_DEL, s.control.get(), nullptr);
         const int status = s.reap(force);
         leases.detached(participant);
+        readers.producerDetached(s.id);
         const auto pins = publications.detach(s.incarnation);
         report({{"kind", "reaped"}, {"id", s.id}, {"pid", pid}, {"status", status}, {"pins_reclaimed", pins}});
         return status;
@@ -456,8 +485,11 @@ private:
 
     void pump() {
         expireResources();
-        auto deadline = publications.deadline();
         const auto now = Clock::now();
+        // Expire a stalled independent reader before testing its later offer
+        // deadline. Use the same instant even if the supervisor is descheduled.
+        if (readers.expire(now)) checkpoint("running");
+        auto deadline = publications.deadline();
         if (deadline <= now) {
             // Supersedable offers can age out like a replacement. A delayed
             // reader gets stale_publication; writable stages still fail closed.
@@ -481,6 +513,7 @@ private:
             }
         }
         deadline = std::min(deadline, leases.deadline());
+        deadline = std::min(deadline, readers.deadline());
         const int timeout = deadline == Clock::time_point::max() ? -1 :
             std::max(0, static_cast<int>(std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count()));
         epoll_event events[16];
@@ -489,6 +522,17 @@ private:
         for (int i = 0; i < n && !stopping; ++i) {
             // A ready socket never extends a lease past the root's deadline.
             expireResources();
+            if (events[i].data.u64 & HubReaders::tag) {
+                readers.handle(events[i].data.u64, events[i].events, nextIncarnation,
+                    [&](const std::string& id, const Json& event) {
+                        const auto& producer = services.at(id);
+                        if (producer.phase != Phase::Running) return false;
+                        try { channel(producer).send(event); }
+                        catch (const std::system_error&) { return false; }
+                        return true;
+                    });
+                continue;
+            }
             for (auto& [id, s] : services) {
                 if (events[i].data.u64 != s.incarnation) continue;
                 if (events[i].events & (EPOLLHUP | EPOLLERR | EPOLLRDHUP)) disconnected(s);

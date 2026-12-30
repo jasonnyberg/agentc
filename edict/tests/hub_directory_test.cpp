@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "../hub_directory.h"
+#include "../hub_transport.h"
 
 #include <gtest/gtest.h>
 #include <cstdlib>
@@ -39,6 +40,68 @@ protected:
 
     json catalog() const { return json::parse(contents(root / "catalog.json")); }
 };
+
+TEST_F(HubDirectoryTest, IndependentControlRequiresOwnerAndPrivateSocket) {
+    using agentc::edict::hub::Fd;
+    uint64_t epoch = 0;
+    const auto path = root / "control.sock";
+    {
+        HubDirectory owner(root);
+        EXPECT_FALSE(fs::exists(path));
+        EXPECT_THROW(HubDirectory::connectControl(root, epoch), std::runtime_error);
+        fs::create_symlink(base / "unrelated", path);
+        EXPECT_THROW(owner.listenControl(), std::runtime_error);
+        EXPECT_TRUE(fs::is_symlink(path));
+        fs::remove(path);
+        std::ofstream(path) << "untouched";
+        EXPECT_THROW(owner.listenControl(), std::runtime_error);
+        EXPECT_EQ(contents(path), "untouched");
+        fs::remove(path);
+        Fd listener(owner.listenControl());
+        struct stat st{};
+        ASSERT_EQ(stat(path.c_str(), &st), 0);
+        EXPECT_TRUE(S_ISSOCK(st.st_mode));
+        EXPECT_EQ(st.st_mode & 0777, 0600);
+        Fd client(HubDirectory::connectControl(root, epoch));
+        EXPECT_EQ(epoch, owner.epoch());
+        fs::rename(path, base / "old-socket");
+        std::ofstream(path) << "preserve";
+    }
+    EXPECT_EQ(contents(path), "preserve");
+    EXPECT_THROW(HubDirectory::connectControl(root, epoch), std::runtime_error);
+}
+
+TEST_F(HubDirectoryTest, IndependentControlRecoversOnlyAnInactiveSocket) {
+    using agentc::edict::hub::Fd;
+    ASSERT_EXIT({
+        HubDirectory owner(root);
+        Fd listener(owner.listenControl());
+        _exit(0);
+    }, testing::ExitedWithCode(0), "");
+    ASSERT_TRUE(fs::is_socket(root / "control.sock"));
+    uint64_t epoch = 0;
+    EXPECT_THROW(HubDirectory::connectControl(root, epoch), std::runtime_error);
+    {
+        HubDirectory owner(root);
+        Fd listener(owner.listenControl());
+        Fd client(HubDirectory::connectControl(root, epoch));
+        EXPECT_EQ(epoch, 2u);
+    }
+    EXPECT_FALSE(fs::exists(root / "control.sock"));
+}
+
+TEST_F(HubDirectoryTest, IndependentControlPreservesLiveListener) {
+    using agentc::edict::hub::Fd;
+    HubDirectory owner(root), other(base / "other");
+    Fd listener(other.listenControl());
+    const auto path = root / "control.sock";
+    fs::rename(base / "other/control.sock", path);
+    struct stat before{}, after{};
+    ASSERT_EQ(stat(path.c_str(), &before), 0);
+    EXPECT_THROW(owner.listenControl(), std::runtime_error);
+    ASSERT_EQ(stat(path.c_str(), &after), 0);
+    EXPECT_EQ(before.st_ino, after.st_ino);
+}
 
 TEST_F(HubDirectoryTest, ExclusiveOwnerAndEpoch) {
     struct stat before{}, after{};

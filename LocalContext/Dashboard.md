@@ -1,11 +1,11 @@
 # Dashboard
 
 **Project**: AgentC / J3
-**Last Updated**: 2026-12-29
+**Last Updated**: 2026-12-30
 
 ## Current Focus
 
-**Active**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — phase 6c verified: supervisor restart and durable topology receipts. Next: independent admission. [Directory proposal](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md). The 2026-11 notes below are historical.
+**Active**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — phase 6d: independent read-only admission and reconnect verified. Next: root-controlled membership changes. [Directory proposal](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md). The 2026-11 notes below are historical.
 
 **Purpose for development requests and handoffs**: AgentC/J3 is a secure application platform under development. State the defensive objective when relevant: protect private state, enforce explicit permissions and recover safely. Use “supervisor”, “worker process” and “unexpected exit” for process lifecycle work. Test only within project-owned fixtures.
 AgentC/J3 is an internal-alpha persistent cognition runtime. The Edict-resident control-plane track is complete: Edict owns provider/session/tool/context semantics through the curated launcher, provider objects, root/request construction, direct-action wrappers, intern-worker public words, cognitive capability libraries, cognitive skill scaffolds, and overlay dictionaries for reference-scoped ReadOnly sharing. C++ remains the native transport, persistence, credential, provider-adapter, Root1 broker, and lifecycle substrate.
@@ -54,11 +54,12 @@ No active blockers. Core TinyCC substrate goals G112-G116 are complete; G118 cod
 
 **Project**: AgentC/J3 is an internal-alpha persistent cognition runtime. Edict is the authoritative agent control plane over a C++ persistence/transport/concurrency substrate.
 
-**Current State**: G119 phase 6c verified. Supervisor restarts preserve writer exclusion, reject earlier grants and issue fresh inboxes. Retrying a topology request returns the original installation receipt, not the previous live rights. 45 Root1 and 107 focused Edict tests passed, 23 process cases passed 20 repetitions, full `/usr/bin/ctest --test-dir build` 9/9 (local TinyCC on, install off).
+**Current State**: G119 phase 6d in progress. A root-approved reader can join, read one sealed publication, disconnect and reconnect with a fresh inbox. A stalled reader timed out without interrupting the supervisor. 45 Root1 and 119 focused Edict tests passed, 11 admission cases passed 20 repetitions, full `/usr/bin/ctest --test-dir build` 9/9 (local TinyCC on, install off).
 
-**Next Action**: [G119 phase 6d](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — `HubProcessTest.IndependentJoin`: opt-in private local endpoint, peer credentials and explicit app admission. Prove a read-only worker can disconnect and reconnect with a fresh binding without restarting the supervisor. Keep the REPL separate.
+**Next Action**: [G119 phase 6d](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — add/remove reader definitions under root authority while running. Test withdrawal of an active binding, conflict detection and durable retry after a lost acknowledgment. Never replay live rights or give ordinary readers administrative access.
 
 **Key Context**:
+- `demo/hub/independent.edict` enables `--hub-status DIR` and `--hub-join DIR viewer`. No listener by default. `edict/hub_readers.cpp` separates transient sessions from managed workers and topology receipts. Same-user peer credentials plus a declared reader name do not authenticate an executable.
 - `edict/hub_resources.cpp` uses the supervisor's Root1 broker, not the local import. Monotonic deadlines start at transfer, before claim. Logical grants do not share mutable data. A queued wait reserves two slots; `WouldBlock` accepts nothing. See `demo/hub/README.md`.
 - G119: `replace:true` is opt-in on publication routes. Only the version floor survives restart, not offers or memfds. Live probes verified stale acquisition after expiry and recovery from producer death with an open writable stage. Whole-pump saturation remains separate hardening.
 - **Latest verification (2026-09-20)**: `~/brokerage-provider` default CTest 13/13 passed with six opt-in live tests skipped; credential-enabled native TradeStation tests passed 2/2. Live REST returned a normalized AMD snapshot with positive underlying price and 916 contracts; live underlying and option-chain transports both reached `connected/subscribed` and produced deltas before clean stop. `tradestation_facade_tests` passed 5/5; `tradestation_facade_bridge_test` passed 3/3, including isolated TCC invocation and an allowlist rejection for token refresh. A separate no-DeltaGUI configuration passed 8/8 with optional façades disabled. No account/balance/position/order operation exists in the façade.
@@ -81,7 +82,7 @@ None.
 - 🔗[G075 — Speculative Edict Native Architectures](./Knowledge/Goals/G075-SpeculativeEdictArchitectures/index.md) — deferred speculative reasoning architecture (ToT/MCTS/ReAct).
 
 ### WorkProducts — active references (26)
-- 🔗[Proposal — Directory-Backed Hub Sessions and Application Membership](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md) — G119 implements the managed-launch subset first; independent attachment deferred.
+- 🔗[Proposal — Directory-Backed Hub Sessions and Application Membership](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md) — G119 supports managed launch and opt-in independent read-only attachment; live membership changes pending.
 - 🔗[AgentLang](./Knowledge/WorkProducts/AgentLang.md)
 - 🔗[Edict Language Reference](./Knowledge/WorkProducts/edict_language_reference.md)
 - 🔗[WP — C++ Agent Runtime File Structure](./Knowledge/WorkProducts/WP_CppAgentRuntimeFileStructure.md)
@@ -131,6 +132,7 @@ None.
 See 🔗[Timeline.md](./Timeline.md) for project history.
 
 ## Session Compliance
+- [x] Recorded G119 phase 6d independent reader admission, timeout, reconnect and remaining membership scope.
 - [x] Recorded G119 phase 6c restart and receipt verification, secure application platform purpose and process terminology.
 - [x] Recorded G119 phase 6b managed grants, deadline and process-loss checks, and the reader-loss staging fix.
 - [x] Recorded G119 phase 6a native delivery, stale lease and notification failure checks; service-level grant handling remains pending.

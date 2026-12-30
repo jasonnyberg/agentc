@@ -104,7 +104,7 @@ target_compile_definitions(libedict PRIVATE
 
 # Private Linux hub support used by the raw CLI and its integration tests.
 add_library(edict_hub STATIC hub_directory.cpp hub_transport.cpp hub_program.cpp hub_child.cpp hub_runtime.cpp
-    hub_payload.cpp hub_publication.cpp hub_resources.cpp)
+    hub_payload.cpp hub_publication.cpp hub_resources.cpp hub_readers.cpp hub_client.cpp)
 target_include_directories(edict_hub PUBLIC ${nlohmann_json_SOURCE_DIR})
 target_link_libraries(edict_hub PUBLIC libedict)
 
@@ -211,6 +211,7 @@ add_executable(edict_tests
     tests/hub_payload_test.cpp
     tests/hub_publication_test.cpp
     tests/hub_resources_test.cpp
+    tests/hub_readers_test.cpp
     tests/intern_worker_test.cpp
     tests/root1_primitive_module_test.cpp
     tests/root1_await_scheduler_test.cpp

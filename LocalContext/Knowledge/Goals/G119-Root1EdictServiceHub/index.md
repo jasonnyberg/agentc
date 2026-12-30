@@ -1,6 +1,6 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 6c supervisor restart and topology receipts verified; phase 6d independent admission pending, 2026-12-29
+**Status**: ACTIVE — phase 6d independent read-only admission and reconnect verified; live membership changes pending, 2026-12-30
 
 ## Objective
 
@@ -23,10 +23,20 @@ AgentC/J3 is a secure application platform under development. A root Edict progr
 - [x] Phase 6a: broker authorization, capacity-safe remote grant delivery on release and recovery, stale token rejection and detach cleanup.
 - [x] Phase 6b: integrate logical grants into managed Edict services; test unexpected exits of owner, waiter and reader processes with supervisor-controlled deadlines.
 - [x] Phase 6c: restart the supervisor with a worker still active, reject stale grants and retry a committed topology installation after a lost acknowledgment.
-- [ ] Phase 6d: explicitly admitted independent attachment and reconnect.
+- [x] Phase 6d: explicitly admitted independent read-only attachment, status, deregistration and reconnect.
+- [ ] Phase 6d: root-authorized add/remove of reader definitions while running, with durable operation-specific retries.
 - [ ] Phase 7: measurements and extension examples.
 
 ## Progress
+
+### 2026-12-30
+
+#### Phase 6d — independent read-only admission
+
+- See [demo instructions](../../../../demo/hub/README.md#independent-read-only-clients). Only a nonempty root `readers` policy enables `control.sock`. Both sides check peer credentials; a declared name restricts the permitted route, not which same-user executable can claim it. No REPL, writer grants, inbound descriptors or client-defined code. Reader policy is covered by the installation receipt.
+- `HubProcessTest.IndependentJoin` verified two `--hub-join DIR viewer` calls in one epoch with fresh participants, matching producer device/inode per 262144-byte read and tail `ABCDEFGH`. A separate live probe stalled after publication; `--hub-status` changed from 1 to 0 after 5.028 s. Both subsequent reads succeeded; the supervisor stopped with no live bindings, publications or socket.
+- `HubReadersTest` covers fresh inbox backing, stale identities, duplicate admission, rejection of client descriptors/actions, pre-ready expiry, producer replacement, pin cleanup and withdrawal before acknowledgment. Disconnect ends future authority, not existing read mappings.
+- Verification: 45 Root1 and 119 focused Edict tests passed, 11 admission tests × 20 repetitions (220 executions), `/usr/bin/ctest --test-dir build -j4 --timeout 150` 9/9 (TinyCC on, install off). Next: separate root-controlled add/remove from transient registration. Test active withdrawal, conflicting request IDs and commit-before-ack retries without replaying live grants.
 
 ### 2026-12-29
 

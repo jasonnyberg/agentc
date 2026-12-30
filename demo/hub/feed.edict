@@ -1,0 +1,16 @@
+# Send a fresh immutable publication per admission. Stop after two releases.
+"" @workspace.first
+[ {"action":"none"} ] @on.start
+[
+    {"action":"publish","payload":"ABCDEFGH","repeat":"32768"} @out
+    event.reader @out.to event.op @out.op out
+] @on.reader_joined
+[
+    workspace.first test &
+        {"action":"complete","payload":"two reads"}
+    |
+        workspace < "yes" /@first > /
+        {"action":"none"}
+] @on.reader_released
+[ {"action":"none"} ] @on.error
+[ {"action":"none"} ] @on.stop

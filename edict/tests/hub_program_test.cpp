@@ -19,6 +19,20 @@ std::string demo(const std::string& entry) {
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
+TEST(HubProgramTest, IndependentReaderPolicyAndFeed) {
+    HubProgram root(demo("independent.edict"), json::object());
+    EXPECT_EQ(root.topology().at("readers").at(0).at("id"), "viewer");
+    HubProgram feed(demo("feed.edict"), json::object());
+    EXPECT_EQ(feed.turn({{"kind", "start"}}).at("action"), "none");
+    for (auto expected : {"none", "complete"}) {
+        auto out = feed.turn({{"kind", "reader_joined"}, {"reader", "viewer"}, {"op", "sample"}});
+        EXPECT_EQ(out.at("action"), "publish");
+        EXPECT_EQ(out.at("to"), "viewer");
+        EXPECT_EQ(out.at("op"), "sample");
+        EXPECT_EQ(feed.turn({{"kind", "reader_released"}}).at("action"), expected);
+    }
+}
+
 TEST(HubProgramTest, ResourceDemoKeepsOpaqueGrantAcrossTurns) {
     HubProgram root(demo("resources.edict"), json::object());
     const auto policy = root.topology().at("resources").at(0);

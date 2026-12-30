@@ -1,0 +1,8 @@
+# Permit one independently started, read-only viewer. No other app may join.
+[{
+  "services":[{"id":"feed","entry":"feed.edict"}],
+  "readers":[{"id":"viewer","from":"feed","op":"sample"}]
+}] from_json! @topology
+[ {"action":"start"} ] @on.ready
+[ {"action":"stop"} ] @on.complete
+[ {"action":"fail"} ] @on.exit

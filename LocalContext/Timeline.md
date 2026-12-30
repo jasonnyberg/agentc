@@ -1,3 +1,6 @@
+### 2026-12-30
+- [G119](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) phase 6d: verified opt-in independent read-only admission, timeout cleanup and reconnect against one running supervisor. 45 Root1, 119 focused Edict, 11 admission cases × 20 repetitions and TinyCC-on CTest 9/9 passed. Live reader definition changes remain open.
+
 ### 2026-12-29
 - [G119](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) phase 6c: verified supervisor restart with a worker still holding its state lock, stale grant rejection and durable topology receipts after a lost acknowledgment. Two launches reused one receipt but issued distinct grants. 45 Root1, 107 focused Edict, 23 process cases × 20 repetitions and TinyCC-on CTest 9/9 passed. Next: independent admission.
 - [G119](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) phase 6b: managed Edict resource leases returned `press:release`. Verified monotonic expiry and owner, waiter and mapped-reader death. Fixed a late commit after reader loss during staging. 45 Root1, 98 focused Edict, 21 process cases × 20 repetitions, TinyCC-on CTest 9/9 passed. Next: root restart fencing.

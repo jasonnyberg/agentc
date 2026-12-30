@@ -28,6 +28,10 @@ public:
     void define(const std::string& id, const nlohmann::json& definition);
     static bool validId(const std::string& id);
 
+    // Linux local admission only. Returned descriptors belong to the caller.
+    int listenControl();
+    static int connectControl(const std::string& path, uint64_t& epoch);
+
     // Both return caller-owned CLOEXEC descriptors. The child must keep its
     // independently opened state lock alive for the entire writer lifetime.
     int createInbox(uint64_t incarnation);
@@ -39,6 +43,7 @@ public:
 private:
     int root_;
     int owner_;
+    uint64_t socketInode_ = 0;
     uint64_t epoch_ = 1;
     uint64_t revision_ = 0;
     uint64_t publicationFloor_ = 0;

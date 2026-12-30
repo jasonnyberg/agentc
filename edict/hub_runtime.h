@@ -4,5 +4,6 @@
 
 namespace agentc::edict::hub {
 int runHub(const std::string& directory, const std::string& rootFile);
+int runHubClient(const std::string& directory, const char* reader);
 int runChild();
 } // namespace agentc::edict::hub

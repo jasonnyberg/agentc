@@ -39,9 +39,51 @@ The root returns the combined string in its `stop` action.
   The ring holds 64 descriptors.
   Reply permissions are per route, scoped to a single request with a five-second
   timeout. Losing the responder reports `peer_lost` to the requester.
-- The directory is not a join endpoint. State locks isolate writers, but this
-  mode does not snapshot or restore service workspaces. No durable queue or
-  hostile same-user isolation is implied.
+- The directory alone does not enable attachment. State locks isolate writers,
+  but this mode does not snapshot or restore service workspaces. There is no
+  durable queue or isolation from other processes running as the same user.
+
+## Independent read-only clients
+
+Start the supervisor in one terminal. Copy the directory it prints and wait for
+the `listening` event. The demo stops after two successful releases.
+
+```sh
+hub=$(mktemp -d "$TMPDIR/edict-readers.XXXXXXXX")
+printf '%s\n' "$hub"
+./build/edict/edict --hub "$hub" demo/hub/independent.edict
+```
+
+In a second terminal, set `hub` to that directory and run:
+
+```sh
+./build/edict/edict --hub-status "$hub"
+./build/edict/edict --hub-join "$hub" viewer
+./build/edict/edict --hub-join "$hub" viewer
+```
+
+Status reports the current epoch and active reader count. Both reads return
+`size: 262144` and `tail: "ABCDEFGH"` from the producer's sealed backing. Match
+`dev` and `ino` to each `published` event. The epoch stays the same, but the
+incarnation, participant and publication change. Treat participant IDs as
+unsigned 64-bit integers, not floating-point numbers.
+
+- Without a nonempty `readers` array there is no listener. The demo declares
+  `{"id":"viewer","from":"feed","op":"sample"}`. Only this reader name,
+  producer and operation are allowed. The producer handles `on.reader_joined`
+  with a `publish` action and `on.reader_released` after a successful release.
+- `control.sock` is a private Linux sequenced-packet socket (0600). The client
+  checks the owner lock and committed epoch. Both ends check peer credentials.
+  Any process under the same user can request a declared name; the name does
+  not authenticate the executable. Duplicate registrations return `busy`.
+  Clients cannot supply code or descriptors, invoke the REPL, edit membership,
+  or acquire writer privileges.
+- Each admission has a fresh inbox and doorbell. Only the private inbox is
+  writable for coordination; its size is sealed. One read-only publication
+  is permitted per connection. Release also deregisters. Disconnect, producer
+  replacement or the five-second deadline from acceptance clears the binding
+  and any pending offer or pin. Withdrawal cannot revoke bytes already mapped.
+  At most 32 reader definitions and 32 simultaneous connections are supported.
 
 ## Supervisor restarts and topology receipts
 
@@ -59,7 +101,7 @@ To retry an installation after a lost acknowledgment, set a stable top-level
 `request_id` alongside `services` in the root topology, for example
 `"request_id":"press-v1"`. Use the same hub directory and unchanged declarations.
 
-- The supervisor commits the service definitions, routes and resource policy
+- The supervisor commits service definitions, routes, resources and reader policy
   before reporting `topology_committed`. If the trace is lost, consult
   `catalog.json` → `topology_receipts` or retry the same request. The receipt
   contains the original installation epoch and revision, not the current launch

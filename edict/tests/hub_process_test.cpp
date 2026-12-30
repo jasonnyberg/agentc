@@ -92,6 +92,119 @@ protected:
     Json catalog() const { return Json::parse(std::ifstream(base / "hub/catalog.json")); }
 };
 
+TEST_F(HubProcessTest, IndependentJoin) {
+    using agentc::edict::hub::Fd;
+    const auto root = fs::path(TEST_EDICT_SOURCE_DIR) / "../demo/hub/independent.edict";
+    const auto hub = base / "hub";
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);
+    Fd reader(pair[0]), writer(pair[1]);
+    const auto pid = fork();
+    ASSERT_GE(pid, 0);
+    if (!pid) {
+        alarm(15);
+        if (setpgid(0, 0) || dup2(writer.get(), STDOUT_FILENO) < 0) _exit(126);
+        execl(TEST_EDICT_BIN_DIR "/edict", "edict", "--hub", hub.c_str(), root.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    struct Cleanup {
+        pid_t pid;
+        ~Cleanup() {
+            if (pid <= 0) return;
+            kill(-pid, SIGKILL);
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+        }
+    } cleanup{pid};
+    writer.reset();
+    auto next = [&] {
+        pollfd fd{reader.get(), POLLIN, 0};
+        char line[4096];
+        if (poll(&fd, 1, 3000) != 1) throw std::runtime_error("hub trace timed out");
+        const auto n = recv(reader.get(), line, sizeof(line), MSG_DONTWAIT);
+        if (n <= 0) throw std::runtime_error("hub trace closed");
+        trace.push_back(Json::parse(line, line + n));
+        return trace.back().at("kind").get<std::string>();
+    };
+    ASSERT_EQ(next(), "ready");
+    ASSERT_EQ(next(), "listening");
+    const auto path = hub / "control.sock";
+    ASSERT_TRUE(fs::is_socket(path));
+    auto client = [&](const char* mode, const char* name, int expected) {
+        const auto output = base / "client.json";
+        const auto worker = fork();
+        if (worker < 0) throw std::runtime_error("fork client");
+        if (!worker) {
+            alarm(8);
+            if (!freopen(output.c_str(), "w", stdout)) _exit(126);
+            execl(TEST_EDICT_BIN_DIR "/edict", "edict", mode, hub.c_str(), name, static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        int status = 0;
+        while (waitpid(worker, &status, 0) < 0) if (errno != EINTR) throw std::runtime_error("wait client");
+        EXPECT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), expected);
+        return Json::parse(std::ifstream(output));
+    };
+    EXPECT_EQ(client("--hub-status", nullptr, 0).at("epoch"), 1u);
+    EXPECT_EQ(client("--hub-join", "feed", 1).at("error"), "denied");
+    EXPECT_EQ(client("--hub-join", "unknown", 1).at("error"), "denied");
+    // Keep an admitted but not yet ready reader open. It cannot monopolize
+    // the pump, register twice, or use the managed service action protocol.
+    {
+        using namespace agentc::edict::hub;
+        uint64_t epoch = 0;
+        Fd connection(HubDirectory::connectControl(hub, epoch)), inbox, bell;
+        Channel peer{connection.get(), epoch, 0};
+        pollfd sock{connection.get(), POLLIN, 0};
+        peer.send({{"kind", "register"}, {"id", "viewer"}});
+        ASSERT_EQ(poll(&sock, 1, 2000), 1);
+        const auto accepted = peer.receive();
+        ASSERT_EQ(accepted.at("kind"), "accepted");
+        peer.incarnation = accepted.at("binding");
+        ASSERT_EQ(poll(&sock, 1, 2000), 1);
+        const auto welcome = readPacket(peer.fd, &inbox, &bell);
+        EXPECT_FALSE(welcome.contains("source"));
+        EXPECT_FALSE(welcome.contains("input"));
+        EXPECT_EQ(welcome.at("incarnation"), peer.incarnation);
+        EXPECT_EQ(client("--hub-join", "viewer", 1).at("error"), "busy");
+        EXPECT_EQ(client("--hub-status", nullptr, 0).at("active_readers"), 0u);
+        peer.send({{"kind", "action"}, {"body", {{"action", "complete"}}}});
+        ASSERT_EQ(poll(&sock, 1, 2000), 1);
+        EXPECT_EQ(peer.receive().at("kind"), "error");
+    }
+    const auto first = client("--hub-join", "viewer", 0);
+    EXPECT_EQ(client("--hub-status", nullptr, 0).at("active_readers"), 0u);
+    const auto second = client("--hub-join", "viewer", 0);
+    EXPECT_EQ(first.at("epoch"), second.at("epoch"));
+    EXPECT_NE(first.at("incarnation"), second.at("incarnation"));
+    EXPECT_NE(first.at("participant"), second.at("participant"));
+    EXPECT_NE(first.at("publication"), second.at("publication"));
+    while (next() != "reaped") ASSERT_LT(trace.size(), 32u);
+    int status = 0;
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    cleanup.pid = -1;
+    EXPECT_EQ(status, 0);
+    const auto published = events("published");
+    ASSERT_EQ(published.size(), 2u);
+    size_t index = 0;
+    for (const auto& result : {first, second}) {
+        const auto& source = published[index++];
+        EXPECT_EQ(result.at("size"), 262144u);
+        EXPECT_EQ(result.at("tail"), "ABCDEFGH");
+        EXPECT_EQ(result.at("ino"), source.at("ino"));
+        EXPECT_EQ(result.at("dev"), source.at("dev"));
+        EXPECT_EQ(result.at("publication"), source.at("version"));
+    }
+    EXPECT_EQ(events("ready").size(), 1u);
+    EXPECT_EQ(events("joined").size(), 2u);
+    EXPECT_EQ(events("left").size(), 2u);
+    EXPECT_FALSE(fs::exists(path));
+    const auto doc = catalog();
+    EXPECT_EQ(doc.at("state").at("status"), "stopped");
+    EXPECT_TRUE(doc.at("state").at("live").empty());
+    EXPECT_TRUE(doc.at("state").at("publications").empty());
+}
+
 TEST_F(HubProcessTest, RestartFencesOldEpoch) {
     using agentc::edict::hub::Fd;
     using agentc::edict::hub::HubDirectory;
@@ -211,6 +324,22 @@ TEST_F(HubProcessTest, RestartFencesOldEpoch) {
     EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) != 0);
     Fd lock(HubDirectory::lockState(hub, "worker"));
     EXPECT_GE(lock.get(), 0);
+}
+
+TEST_F(HubProcessTest, IndependentReaderPolicyIsBoundToInstallationReceipt) {
+    demo();
+    changeRoot(R"("services":)", R"("request_id":"reader-policy","readers":[{"id":"viewer","from":"echo","op":"sample"}],"services":)");
+    ASSERT_EQ(runHub(), 0);
+    ASSERT_EQ(events("listening").size(), 1u);
+    const auto committed = events("topology_committed");
+    ASSERT_EQ(committed.size(), 1u);
+    ASSERT_EQ(runHub(), 0);
+    EXPECT_EQ(events("topology_committed"), committed);
+    EXPECT_TRUE(events("joined").empty());
+    changeRoot("sample", "different");
+    EXPECT_EQ(runHub(), 1);
+    EXPECT_TRUE(events("listening").empty());
+    EXPECT_TRUE(events("topology_committed").empty());
 }
 
 TEST_F(HubProcessTest, TopologyRequestIsIdempotentAcrossLaunches) {
