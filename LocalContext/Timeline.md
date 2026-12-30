@@ -1,4 +1,5 @@
 ### 2026-12-30
+- [G119](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) whole-service backpressure verified: a full 64-slot inbox did not block a separate route. FIFO drain, reuse and stop while full passed 20 repetitions each; 45 Root1, 128 focused Edict and TinyCC-on CTest 9/9 passed. Next: phase 7 measurements.
 - [G119](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) phase 6d read-only membership verified. Root-only changes withdraw active readers and persist across restarts. Retrying the old add returned its receipt without reopening access. 45 Root1, 126 focused Edict, 360 repeated cases and TinyCC-on CTest 9/9 passed. Next: whole-service backpressure before phase 7 measurements.
 - [G119](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) phase 6d: verified opt-in independent read-only admission, timeout cleanup and reconnect against one running supervisor. 45 Root1, 119 focused Edict, 11 admission cases × 20 repetitions and TinyCC-on CTest 9/9 passed. Live reader definition changes remain open.
 

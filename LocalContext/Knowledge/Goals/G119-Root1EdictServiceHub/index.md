@@ -1,6 +1,6 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 6d verified for root-approved read-only membership; whole-service backpressure and phase 7 remain, 2026-12-30
+**Status**: ACTIVE — phase 6d and whole-service backpressure verified; phase 7 measurements next, 2026-12-30
 
 ## Objective
 
@@ -17,7 +17,7 @@ AgentC/J3 is a secure application platform under development. A root Edict progr
 - [x] Phase 3: raw Edict service processes receive seed and mapped resources, initialize private VMs, report ready, handle repeated events without stdin and stop cleanly. Startup failure reaps the group.
 - [x] Phase 4: root script controls topology and lifecycle, requester and echo exchange two correlated pairs with retained state, undeclared routes fail, replacement fences stale traffic.
 - [x] Hardening: repeated failure/replacement, full remote inbox with another reader progressing, descriptor cleanup and blocked output checks.
-- [ ] Additional hardening: stress the whole Edict pump against a stalled handler (native inbox saturation is not a whole-service load test).
+- [x] Additional hardening: stall a managed worker, fill its inbox through Edict, verify independent progress, FIFO drain, reuse and shutdown under backpressure.
 - [x] Phase 5a: explicit root grant, sealed producer backing, G106 advertisement, independent reader mapping, bounded slice and release.
 - [x] Phase 5b: replacement and withdrawal while pinned, durable version floors, stale reacquisition and crash/expiry coverage.
 - [x] Phase 6a: broker authorization, capacity-safe remote grant delivery on release and recovery, stale token rejection and detach cleanup.
@@ -32,6 +32,12 @@ AgentC/J3 is a secure application platform under development. A root Edict progr
 ## Progress
 
 ### 2026-12-30
+
+#### Whole-service backpressure
+
+- `HubProcessTest.WholeServiceBackpressure*` runs the raw supervisor and three Edict workers. A verified pause of one responder let the sender fill all 64 slots. Each of three further requests returned `would_block`; each error handler triggered a successful correlated round trip through the other responder. Hub status remained available.
+- One case resumed the responder and checked all accepted correlations and payloads in order, then sequence 65 on the same inbox. The other entered `stopping` with the ring still full, then resumed the worker to acknowledge stop. All three workers exited successfully, the slot detached and the catalog was clear. No runtime changes needed.
+- Both cases passed 20 repetitions (40 executions); 45 Root1 and 128 focused Edict tests passed, full TinyCC-on CTest 9/9. [Reproduction](../../../../demo/hub/README.md#whole-service-backpressure-check). Phase 7 should measure steady-state traffic separately: this fixture uses admission and deregistration as input barriers and includes their catalog writes.
 
 #### Phase 6d — live membership and durable retries
 

@@ -4,9 +4,12 @@
 #include "../hub_directory.h"
 #include "../hub_payload.h"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <string_view>
 #include <fcntl.h>
 #include <signal.h>
 #include <poll.h>
@@ -91,6 +94,7 @@ protected:
     }
     Json catalog() const { return Json::parse(std::ifstream(base / "hub/catalog.json")); }
     template<class Exercise> void interact(const fs::path& root, Exercise exercise);
+    void exerciseBackpressure(bool drain);
 };
 
 template<class Exercise>
@@ -118,6 +122,7 @@ void HubProcessTest::interact(const fs::path& root, Exercise exercise) {
         }
     } cleanup{pid};
     writer.reset();
+    size_t ready = 0, reaped = 0;
     auto next = [&] {
         pollfd fd{reader.get(), POLLIN, 0};
         char line[4096];
@@ -125,7 +130,10 @@ void HubProcessTest::interact(const fs::path& root, Exercise exercise) {
         const auto n = recv(reader.get(), line, sizeof(line), MSG_DONTWAIT);
         if (n <= 0) throw std::runtime_error("hub trace closed");
         trace.push_back(Json::parse(line, line + n));
-        return trace.back().at("kind").get<std::string>();
+        const auto kind = trace.back().at("kind").get<std::string>();
+        if (kind == "ready") ++ready;
+        if (kind == "reaped") ++reaped;
+        return kind;
     };
     auto client = [&](const char* mode, const char* name, int expected) {
         const auto output = base / "client.json";
@@ -143,9 +151,13 @@ void HubProcessTest::interact(const fs::path& root, Exercise exercise) {
         EXPECT_EQ(WEXITSTATUS(status), expected);
         return Json::parse(std::ifstream(output));
     };
-    exercise(next, client);
+    exercise(next, client, pid);
     if (HasFatalFailure()) return;
-    while (next() != "reaped") ASSERT_LT(trace.size(), 32u);
+    ASSERT_GT(ready, 0u);
+    for (unsigned i = 0; reaped < ready; ++i) {
+        ASSERT_LT(i, 32u);
+        next();
+    }
     int status = 0;
     ASSERT_EQ(waitpid(pid, &status, 0), pid);
     cleanup.pid = -1;
@@ -161,7 +173,7 @@ TEST_F(HubProcessTest, IndependentJoin) {
     const auto root = fs::path(TEST_EDICT_SOURCE_DIR) / "../demo/hub/independent.edict";
     const auto hub = base / "hub";
     Json first, second;
-    interact(root, [&](auto& next, auto& client) {
+    interact(root, [&](auto& next, auto& client, pid_t) {
         ASSERT_EQ(next(), "ready");
         ASSERT_EQ(next(), "listening");
         ASSERT_TRUE(fs::is_socket(hub / "control.sock"));
@@ -220,7 +232,7 @@ TEST_F(HubProcessTest, ReaderMembershipWithdrawsActiveOfferAndFencesRetry) {
     const auto root = fs::path(TEST_EDICT_SOURCE_DIR) / "../demo/hub/membership.edict";
     std::vector<Json> receipts;
     for (unsigned launch : {1, 2}) {
-        interact(root, [&](auto& next, auto& client) {
+        interact(root, [&](auto& next, auto& client, pid_t) {
             auto until = [&](const char* kind) {
                 while (next() != kind) ASSERT_LT(trace.size(), 32u);
             };
@@ -693,6 +705,215 @@ TEST_F(HubProcessTest, ReplacementRequiresPublicationPermission) {
     EXPECT_EQ(runHub(), 1);
     EXPECT_TRUE(events("ready").empty());
     EXPECT_TRUE(events("published").empty());
+}
+
+void HubProcessTest::exerciseBackpressure(bool drain) {
+    using namespace agentc::edict::hub;
+    namespace r = agentc::root1;
+    const auto hub = base / "hub";
+    const auto root = base / "root.edict";
+    // Each approved admission clocks one Edict turn. Only the sender VM
+    // originates work; the fixture never writes a mailbox or a service socket.
+    std::ofstream(root) << R"(
+        [{"services":[{"id":"sender","entry":"sender.edict"},
+                      {"id":"slow","entry":"reply.edict"},
+                      {"id":"fast","entry":"reply.edict"}],
+          "readers":[{"id":"tick","from":"sender","op":"work"},
+                     {"id":"finish","from":"sender","op":"stop"}],
+          "routes":[{"from":"sender","to":"slow","op":"work","reply":true},
+                    {"from":"sender","to":"fast","op":"probe","reply":true}]}] from_json! @topology
+        [{"action":"start"}] @on.ready
+        [{"finish":"yes"} overlay.new! event.payload overlay.has! test &
+            {"action":"stop"} | {"action":"none"}] @on.complete
+        [{"action":"fail"}] @on.exit
+    )";
+    std::ofstream(base / "sender.edict") << R"(
+        [{"action":"none"}] @on.start
+        [ {"finish":"yes"} overlay.new! event.reader overlay.has! test &
+            {"action":"complete","payload":"finish"}
+          | {"action":"send","to":"slow","op":"work"} @out
+            event.reader_incarnation @out.payload out ] @on.reader_joined
+        [ {"action":"send","to":"fast","op":"probe"} @out
+          event.payload ":" concat! event.correlation concat! @out.payload out ] @on.error
+        [ {"action":"complete"} @out event.payload @out.payload out ] @on.reply
+        [{"action":"none"}] @on.stop
+    )";
+    std::ofstream(base / "reply.edict") << R"(
+        [{"action":"complete","payload":"online"}] @on.start
+        [ {"action":"reply"} @out event.payload @out.payload out ] @on.message
+        [{"action":"none"}] @on.stop
+    )";
+
+    constexpr auto capacity = r::kMailboxRingCapacity;
+    constexpr size_t probes = 3;
+    std::unique_ptr<r::CoordinationSlab> slab;
+    const r::CoordinationParticipantSlot* slow = nullptr;
+    interact(root, [&](auto& next, auto& client, pid_t supervisor) {
+        pid_t worker = -1;
+        for (int i = 0; i < 3; ++i) {
+            ASSERT_EQ(next(), "ready");
+            if (trace.back().at("id") == "slow") worker = trace.back().at("pid");
+        }
+        ASSERT_EQ(next(), "listening");
+        for (int i = 0; i < 2; ++i) {
+            ASSERT_EQ(next(), "complete");
+            ASSERT_EQ(trace.back().at("payload"), "online");
+        }
+        ASSERT_GT(worker, 0);
+        Fd pidfd(static_cast<int>(syscall(SYS_pidfd_open, worker, 0)));
+        ASSERT_GE(pidfd.get(), 0);
+        ASSERT_EQ(getpgid(worker), supervisor);
+        ASSERT_EQ(syscall(SYS_pidfd_send_signal, pidfd.get(), SIGSTOP, nullptr, 0), 0);
+        struct Resume {
+            int fd;
+            ~Resume() { if (fd >= 0) syscall(SYS_pidfd_send_signal, fd, SIGCONT, nullptr, 0); }
+        } resume{pidfd.get()};
+        // The worker belongs to the supervisor, so waitpid(WUNTRACED) is
+        // not available here. Confirm the pause rather than racing the signal.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        for (;;) {
+            std::ifstream status("/proc/" + std::to_string(worker) + "/status");
+            std::string line;
+            while (std::getline(status, line) && line.rfind("State:", 0) != 0) {}
+            if (line.rfind("State:\tT", 0) == 0) break;
+            ASSERT_LT(std::chrono::steady_clock::now(), deadline) << line;
+            pollfd exited{pidfd.get(), POLLIN, 0};
+            ASSERT_EQ(poll(&exited, 1, 1), 0);
+        }
+        const auto doc = catalog();
+        const auto& binding = doc.at("state").at("live").at("slow");
+        const auto path = hub / "coordination" / doc.at("epoch").dump() / (binding.at("incarnation").dump() + ".slab");
+        // Attach without resetting. Only observe atomic counters, never pop.
+        Fd file(open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
+        ASSERT_GE(file.get(), 0);
+        slab = r::CoordinationSlab::createFromFd(file.get(), false);
+        slow = slab->findParticipantSlot(binding.at("participant"));
+        ASSERT_NE(slow, nullptr);
+        ASSERT_EQ(slow->generation.load(), binding.at("generation"));
+        ASSERT_TRUE(slow->mailbox.empty());
+
+        Fd connection;
+        auto pulse = [&](const char* id) {
+            uint64_t epoch;
+            connection.reset(HubDirectory::connectControl(hub, epoch));
+            Channel peer{connection.get(), epoch, 0};
+            auto wait = [&] {
+                pollfd fd{peer.fd, POLLIN, 0};
+                if (poll(&fd, 1, 2000) != 1) throw std::runtime_error("missing admission response");
+            };
+            peer.send({{"kind", "register"}, {"id", id}});
+            wait();
+            peer.incarnation = peer.receive().at("binding");
+            Fd inbox, bell;
+            wait();
+            readPacket(peer.fd, &inbox, &bell);
+            peer.send({{"kind", "ready"}});
+            if (std::string_view(id) == "tick") {
+                peer.send({{"kind", "deregister"}});
+                wait();
+                EXPECT_EQ(peer.receive().at("kind"), "left");
+            }
+            return std::to_string(peer.incarnation);
+        };
+        auto data = [&] {
+            // A prior left can race its route, then joined/left for the
+            // current pulse can both precede the sender's next action.
+            for (unsigned i = 0; i < 4; ++i) {
+                auto kind = next();
+                if (kind != "joined" && kind != "left") return kind;
+            }
+            throw std::runtime_error("missing service event");
+        };
+        std::vector<std::string> payloads;
+        std::vector<uint64_t> requests;
+        for (size_t i = 0; i < capacity; ++i) {
+            payloads.push_back(pulse("tick"));
+            ASSERT_EQ(data(), "route");
+            const auto& routed = trace.back();
+            ASSERT_EQ(routed.at("to"), "slow");
+            ASSERT_EQ(routed.at("sequence"), i + 1);
+            ASSERT_EQ(routed.at("incarnation"), binding.at("incarnation"));
+            requests.push_back(routed.at("correlation"));
+            ASSERT_EQ(slow->mailbox.approximateSize(), i + 1);
+        }
+        for (size_t i = 0; i < probes; ++i) {
+            ASSERT_TRUE(slow->mailbox.full());
+            pulse("tick");
+            ASSERT_EQ(data(), "error");
+            ASSERT_EQ(trace.back().at("id"), "sender");
+            ASSERT_EQ(trace.back().at("payload"), "would_block");
+            const auto rejected = trace.back().at("correlation").dump();
+            ASSERT_EQ(data(), "route");
+            ASSERT_EQ(trace.back().at("to"), "fast");
+            ASSERT_EQ(trace.back().at("sequence"), i + 1);
+            const auto probe = trace.back().at("correlation");
+            ASSERT_EQ(data(), "route");
+            ASSERT_EQ(trace.back().at("from"), "fast");
+            ASSERT_EQ(trace.back().at("correlation"), probe);
+            ASSERT_EQ(data(), "complete");
+            ASSERT_EQ(trace.back().at("payload"), "would_block:" + rejected);
+            ASSERT_EQ(slow->mailbox.approximateSize(), capacity);
+        }
+        EXPECT_EQ(client("--hub-status", nullptr, 0).at("active_readers"), 0u);
+        if (!drain) {
+            pulse("finish");
+            ASSERT_EQ(data(), "complete");
+            ASSERT_EQ(trace.back().at("payload"), "finish");
+            ASSERT_EQ(data(), "reaped"); // stop sent to all, including the stalled worker
+            ASSERT_NE(trace.back().at("id"), "slow");
+            ASSERT_EQ(catalog().at("state").at("status"), "stopping");
+            ASSERT_TRUE(slow->mailbox.full());
+        }
+        ASSERT_EQ(syscall(SYS_pidfd_send_signal, pidfd.get(), SIGCONT, nullptr, 0), 0);
+        resume.fd = -1;
+        if (!drain) return;
+
+        // The two workers run concurrently. Check each FIFO independently,
+        // not a particular interleaving of replies and VM completions.
+        size_t replies = 0, completed = 0;
+        while (completed < capacity) {
+            const auto kind = data();
+            if (kind == "route") {
+                ASSERT_LT(replies, capacity);
+                ASSERT_EQ(trace.back().at("from"), "slow");
+                ASSERT_EQ(trace.back().at("correlation"), requests[replies++]);
+            } else {
+                ASSERT_EQ(kind, "complete");
+                ASSERT_LT(completed, replies);
+                ASSERT_EQ(trace.back().at("payload"), payloads[completed++]);
+            }
+        }
+        ASSERT_TRUE(slow->mailbox.empty());
+        const auto extra = pulse("tick");
+        ASSERT_EQ(data(), "route");
+        ASSERT_EQ(trace.back().at("to"), "slow");
+        ASSERT_EQ(trace.back().at("sequence"), capacity + 1);
+        ASSERT_EQ(trace.back().at("incarnation"), binding.at("incarnation"));
+        const auto correlation = trace.back().at("correlation");
+        ASSERT_EQ(data(), "route");
+        ASSERT_EQ(trace.back().at("from"), "slow");
+        ASSERT_EQ(trace.back().at("correlation"), correlation);
+        ASSERT_EQ(data(), "complete");
+        ASSERT_EQ(trace.back().at("payload"), extra);
+        pulse("finish");
+        ASSERT_EQ(data(), "complete");
+        ASSERT_EQ(trace.back().at("payload"), "finish");
+    });
+    if (HasFatalFailure()) return;
+    EXPECT_EQ(events("error").size(), probes);
+    EXPECT_EQ(events("route").size(), capacity + probes * 2 + (drain ? capacity + 2 : 0));
+    EXPECT_EQ(events("reaped").size(), 3u);
+    for (const auto& event : events("reaped")) EXPECT_EQ(event.at("status"), 0);
+    EXPECT_EQ(slow->participantId.load(), 0u);
+    EXPECT_TRUE(catalog().at("state").at("owners").empty());
+}
+
+TEST_F(HubProcessTest, WholeServiceBackpressureDrainsAndReusesInbox) {
+    exerciseBackpressure(true);
+}
+
+TEST_F(HubProcessTest, WholeServiceBackpressureCanStopWithFullInbox) {
+    exerciseBackpressure(false);
 }
 
 TEST_F(HubProcessTest, PublicationBurstResumesAfterStagingGrant) {

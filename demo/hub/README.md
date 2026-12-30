@@ -44,6 +44,25 @@ The root returns the combined string in its `stop` action.
   but this mode does not snapshot or restore service workspaces. There is no
   durable queue or isolation from other processes running as the same user.
 
+## Whole-service backpressure check
+
+```sh
+./build/edict/edict_tests --gtest_filter='HubProcessTest.WholeServiceBackpressure*'
+```
+
+The Linux fixtures launch a supervisor, a sender and two responders. With one
+responder paused, 64 requests fill its inbox. Each additional attempt returns
+`would_block` to the sender's `on.error` without consuming a destination sequence
+number. The handler sends a probe to the other responder and checks its reply.
+There is no automatic retry. One case resumes the worker, checks FIFO replies
+and reuses the inbox; the other requests stop while the inbox is still full,
+then resumes the worker to acknowledge shutdown. Stop does not promise delivery
+of pending messages.
+
+Each test admission triggers one sender turn, including catalog updates for
+registration and deregistration. These checks establish behavior under load,
+not steady-state message latency or throughput.
+
 ## Independent read-only clients
 
 Start the supervisor in one terminal. Copy the directory it prints and wait for
