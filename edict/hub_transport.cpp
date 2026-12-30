@@ -1,4 +1,5 @@
 #include "hub_transport.h"
+#include "hub_json.h"
 #include "../core/root1_channel.h"
 
 #include <fcntl.h>
@@ -66,8 +67,13 @@ Json receiveFrame(int fd, Fd* mapping, Fd* bell, Fd* grant) {
         mapping->reset(rights[0]);
         bell->reset(rights[1]);
     }
-    auto packet = Json::parse(body);
-    if (!packet.is_object() || packet.at("version") != 1 || !packet.at("kind").is_string())
+    auto packet = parseHubObject(body);
+    // JSON's mixed integer/float equality can collapse distinct epochs
+    // above 2^53. Check representation before comparing or narrowing IDs.
+    if (!packet.at("version").is_number_unsigned() || packet.at("version") != 1 ||
+        !packet.at("kind").is_string() || !packet.at("epoch").is_number_unsigned() ||
+        !packet.at("incarnation").is_number_unsigned() ||
+        (packet.contains("request") && !packet.at("request").is_number_unsigned()))
         throw std::runtime_error("invalid hub frame");
     const bool needsFd = packet.at("kind") == "stage" || packet.at("kind") == "view";
     if (needsFd != (grant && grant->get() >= 0)) throw std::runtime_error("invalid publication grant");

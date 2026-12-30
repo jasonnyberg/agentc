@@ -1,10 +1,12 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 6b managed logical grants verified; phase 6c restart fencing pending, 2026-12-29
+**Status**: ACTIVE — phase 6c supervisor restart and topology receipts verified; phase 6d independent admission pending, 2026-12-29
 
 ## Objective
 
-A root Edict program starts independent long-lived Edict programs and authorizes their communication through one native Root1 authority. This is generic infrastructure before G117, not a market-data service.
+AgentC/J3 is a secure application platform under development. A root Edict program starts independent long-lived worker processes and authorizes their communication through one native Root1 authority. This is generic infrastructure before G117, not a market-data service.
+
+**Development context:** When handing off work, state which protection the change provides: private state, explicit grants, or safe recovery. Use supervisor and worker process terminology. Failure tests operate only on test-owned processes and disposable directories. The current cooperative same-user design does not isolate hostile code.
 
 [Implementation plan](../../../../.hermes/plans/2026-12-28_171345-root1-service-hub.md) · [Directory proposal](../../WorkProducts/WP_DirectoryBackedHubSessionsProposal.md) · [Layered mmap design](../../Concepts/LayeredMmapMicroVmArchitecture/index.md)
 
@@ -19,14 +21,21 @@ A root Edict program starts independent long-lived Edict programs and authorizes
 - [x] Phase 5a: explicit root grant, sealed producer backing, G106 advertisement, independent reader mapping, bounded slice and release.
 - [x] Phase 5b: replacement and withdrawal while pinned, durable version floors, stale reacquisition and crash/expiry coverage.
 - [x] Phase 6a: broker authorization, capacity-safe remote grant delivery on release and recovery, stale token rejection and detach cleanup.
-- [x] Phase 6b: integrate logical grants into managed Edict services; test owner, waiter and reader death with root-driven deadlines.
-- [ ] Phase 6c: restart fencing with a surviving child, stale grant rejection and crash-safe catalog acknowledgments.
+- [x] Phase 6b: integrate logical grants into managed Edict services; test unexpected exits of owner, waiter and reader processes with supervisor-controlled deadlines.
+- [x] Phase 6c: restart the supervisor with a worker still active, reject stale grants and retry a committed topology installation after a lost acknowledgment.
 - [ ] Phase 6d: explicitly admitted independent attachment and reconnect.
 - [ ] Phase 7: measurements and extension examples.
 
 ## Progress
 
 ### 2026-12-29
+
+#### Phase 6c — supervisor restart and durable installation receipts
+
+- `HubProcessTest.RestartFencesOldEpoch`: a paused worker kept its writer lock across the supervisor outage. The next epoch could not open a second writer. A different app started in epoch 3, rejected the saved grant (`stale_grant`) and used a fresh inbox. The original slab remained byte-for-byte unchanged. The worker exited on connection loss when resumed and released its lock.
+- Catalog snapshots and control frames reject duplicate keys and raw NULs. Frame identities require unsigned integers. The writer checks the committed epoch under its app lock. Incomplete stages and uncommitted manifests do not become offers on restart.
+- Optional `request_id` covers service, route and resource declarations, not external script contents, live registrations or execution. A test supervisor exited after the durable install but before delivering its receipt. A retry returned the original receipt without another definition write. Altered records and conflicting IDs fail closed. Two CLI runs of the `resources.edict` demo with `request_id=press-v1` both returned `press:release` and the same epoch 1/revision 2 receipt; grants changed from `1:1`, `1:2` to `2:1`, `2:2`. See `demo/hub/README.md`.
+- 45 Root1 and 107 focused Edict tests passed, all 23 process tests passed 20 repetitions (460 executions), full `/usr/bin/ctest --test-dir build -j4 --timeout 150` 9/9 (TinyCC on, install off). Next: `HubProcessTest.IndependentJoin`. Start with a disabled-by-default private endpoint, local peer credentials plus explicit admission and a fresh read-only binding. Test denial and reconnect without restarting the supervisor before extending membership operations.
 
 #### Phase 6b — managed logical leases
 

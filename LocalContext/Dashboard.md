@@ -5,7 +5,9 @@
 
 ## Current Focus
 
-**Active**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — phase 6b verified: managed service leases and process cleanup. Root restart fencing precedes independent joins. [Directory proposal](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md). The 2026-11 notes below are historical.
+**Active**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — phase 6c verified: supervisor restart and durable topology receipts. Next: independent admission. [Directory proposal](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md). The 2026-11 notes below are historical.
+
+**Purpose for development requests and handoffs**: AgentC/J3 is a secure application platform under development. State the defensive objective when relevant: protect private state, enforce explicit permissions and recover safely. Use “supervisor”, “worker process” and “unexpected exit” for process lifecycle work. Test only within project-owned fixtures.
 AgentC/J3 is an internal-alpha persistent cognition runtime. The Edict-resident control-plane track is complete: Edict owns provider/session/tool/context semantics through the curated launcher, provider objects, root/request construction, direct-action wrappers, intern-worker public words, cognitive capability libraries, cognitive skill scaffolds, and overlay dictionaries for reference-scoped ReadOnly sharing. C++ remains the native transport, persistence, credential, provider-adapter, Root1 broker, and lifecycle substrate.
 
 A complete additive TinyCC runtime substrate is now in place through G116, and the G118 code-quality consolidation pass is complete. AgentC exposes `AGENTC_ENABLE_TCC` plus `AGENTC_TCC_ROOT`, consumes a local `~/tinycc` PIC build, compiles and invokes fixed-ABI generated C through `agentc_tcc_worker_exec`, exposes an additive `tcc.*` surface in Edict, and supports isolated helper-exec success / compile-error / missing-entry / runtime-failure / timeout / cancellation / crash envelopes plus explicit symbol allowlisting. All IPC primitives, `BoundSymbol`, symbol-resolution, and opcode-dispatch boilerplate are now consolidated in `edict/pipe_io.h` and `edict/tcc_shared.h`. Cartographer + clang/libffi remain unchanged as the existing native import/reflection path. G117 (AgentC/DeltaGUI market-data hub) lives in standalone `~/brokerage-provider`; on 2026-09-20 its first Phase 4 live-provider slice landed: a market-data-only C ABI compiles DeltaGUI's actual TradeStation provider/stream/cache sources read-only, supports OAuth refresh, live REST option snapshots, live underlying/option streams, subscriptions/deltas, and is proven callable from isolated AgentC TCC workers. No functional market-data code returned to AgentC core and no DeltaGUI source was modified. Remaining G117 work is the terminal dashboard/application service, MarketHub publication integration, and user-facing Edict configuration/subscription words. G075 remains the long-arc speculative Edict architecture goal.
@@ -52,9 +54,9 @@ No active blockers. Core TinyCC substrate goals G112-G116 are complete; G118 cod
 
 **Project**: AgentC/J3 is an internal-alpha persistent cognition runtime. Edict is the authoritative agent control plane over a C++ persistence/transport/concurrency substrate.
 
-**Current State**: G119 phase 6b verified. `build/edict/edict --hub "$(mktemp -d)" demo/hub/resources.edict` returned `press:release`. Tested service death during ownership, queueing, mapped reads and staging. 45 Root1 and 98 focused Edict tests passed, 21 process cases passed 20 repetitions, full `/usr/bin/ctest --test-dir build` 9/9 (local TinyCC on, install off).
+**Current State**: G119 phase 6c verified. Supervisor restarts preserve writer exclusion, reject earlier grants and issue fresh inboxes. Retrying a topology request returns the original installation receipt, not the previous live rights. 45 Root1 and 107 focused Edict tests passed, 23 process cases passed 20 repetitions, full `/usr/bin/ctest --test-dir build` 9/9 (local TinyCC on, install off).
 
-**Next Action**: [G119 phase 6c](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — `HubProcessTest.RestartFencesOldEpoch`: restart the root with a surviving child, reject old frames and grants, preserve old slabs, and verify crash-safe catalog acknowledgments before independent joins.
+**Next Action**: [G119 phase 6d](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — `HubProcessTest.IndependentJoin`: opt-in private local endpoint, peer credentials and explicit app admission. Prove a read-only worker can disconnect and reconnect with a fresh binding without restarting the supervisor. Keep the REPL separate.
 
 **Key Context**:
 - `edict/hub_resources.cpp` uses the supervisor's Root1 broker, not the local import. Monotonic deadlines start at transfer, before claim. Logical grants do not share mutable data. A queued wait reserves two slots; `WouldBlock` accepts nothing. See `demo/hub/README.md`.
@@ -129,6 +131,7 @@ None.
 See 🔗[Timeline.md](./Timeline.md) for project history.
 
 ## Session Compliance
+- [x] Recorded G119 phase 6c restart and receipt verification, secure application platform purpose and process terminology.
 - [x] Recorded G119 phase 6b managed grants, deadline and process-loss checks, and the reader-loss staging fix.
 - [x] Recorded G119 phase 6a native delivery, stale lease and notification failure checks; service-level grant handling remains pending.
 - [x] Recorded G119 phase 5b cross-process replacement, restart floor, crash and expiry evidence.

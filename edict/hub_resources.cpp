@@ -9,6 +9,12 @@
 namespace agentc::edict::hub {
 namespace {
 Json failure(const char* reason) { return {{"kind", "error"}, {"payload", reason}}; }
+
+// The broker's token sequence is process-local. Edict can retain or pass
+// strings, so a fresh channel alone cannot fence a saved token on restart.
+std::string grantHandle(uint64_t epoch, uint64_t token) {
+    return std::to_string(epoch) + ":" + std::to_string(token);
+}
 }
 
 void HubResources::configure(const Json& definitions, const std::set<std::string>& services) {
@@ -77,7 +83,7 @@ Json HubResources::action(uint64_t participant, const Json& body) {
         return failure("invalid_resource_action");
     const auto token = entry.claimed;
     const auto now = Clock::now();
-    if (!token || entry.deadline <= now || body.at("grant") != std::to_string(token) ||
+    if (!token || entry.deadline <= now || body.at("grant") != grantHandle(epoch_, token) ||
         !broker_.hasRemoteGrant(entry.key, participant, token)) return failure("stale_grant");
     if (action == "resource_renew") {
         entry.deadline = now + entry.duration;
@@ -86,7 +92,7 @@ Json HubResources::action(uint64_t participant, const Json& body) {
         entry.transferred("release", now);
     }
     return {{"kind", action == "resource_renew" ? "renewed" : "resource_released"},
-            {"resource", name}, {"grant", std::to_string(token)}};
+            {"resource", name}, {"grant", body.at("grant")}};
 }
 
 Json HubResources::claim(uint64_t participant, uint64_t slot, uint64_t token) {
@@ -95,7 +101,7 @@ Json HubResources::claim(uint64_t participant, uint64_t slot, uint64_t token) {
         if (entry.claimed || entry.deadline <= Clock::now() || !broker_.hasRemoteGrant(entry.key, participant, token))
             break;
         entry.claimed = token;
-        return {{"kind", "granted"}, {"resource", name}, {"grant", std::to_string(token)}, {"cause", entry.cause}};
+        return {{"kind", "granted"}, {"resource", name}, {"grant", grantHandle(epoch_, token)}, {"cause", entry.cause}};
     }
     return failure("stale_grant");
 }

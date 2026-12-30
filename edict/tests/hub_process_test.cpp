@@ -10,7 +10,9 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <poll.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -89,6 +91,152 @@ protected:
     }
     Json catalog() const { return Json::parse(std::ifstream(base / "hub/catalog.json")); }
 };
+
+TEST_F(HubProcessTest, RestartFencesOldEpoch) {
+    using agentc::edict::hub::Fd;
+    using agentc::edict::hub::HubDirectory;
+    // Keep the worker under test supervision across a root restart. The
+    // fixture reaps its own process group, including on early assertion exits.
+    int prior = 0;
+    ASSERT_EQ(prctl(PR_GET_CHILD_SUBREAPER, &prior), 0);
+    int sockets[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets), 0);
+    Fd reader(sockets[0]), writer(sockets[1]);
+    const auto hub = base / "hub";
+    const auto root = base / "root.edict";
+    std::ofstream(root) << R"(
+        [{"services":[{"id":"worker","entry":"worker.edict"}],
+          "resources":[{"id":"press","allow":["worker"]}]}] from_json! @topology
+        [ {"action":"start"} ] @on.ready
+        [ {"action":"fail"} ] @on.exit
+    )";
+    std::ofstream(base / "worker.edict") << R"(
+        [ {"action":"resource_acquire","resource":"press"} ] @on.start
+        [ {"action":"none"} ] @on.granted
+        [ {"action":"none"} ] @on.stop
+    )";
+    ASSERT_EQ(prctl(PR_SET_CHILD_SUBREAPER, 1), 0);
+    struct Cleanup {
+        int prior;
+        pid_t group = -1;
+        ~Cleanup() {
+            if (group > 0) {
+                kill(-group, SIGKILL);
+                while (waitpid(-group, nullptr, 0) > 0 || errno == EINTR) {}
+            }
+            prctl(PR_SET_CHILD_SUBREAPER, prior);
+        }
+    } cleanup{prior};
+    const auto pid = fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0) {
+        alarm(12);
+        if (setpgid(0, 0) || dup2(writer.get(), STDOUT_FILENO) < 0) _exit(126);
+        execl(TEST_EDICT_BIN_DIR "/edict", "edict", "--hub", hub.c_str(), root.c_str(), static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    cleanup.group = pid;
+    writer.reset();
+    auto receive = [&] {
+        pollfd fd{reader.get(), POLLIN, 0};
+        char line[4096];
+        if (poll(&fd, 1, 5000) != 1) throw std::runtime_error("missing root trace");
+        const auto n = recv(reader.get(), line, sizeof(line), MSG_DONTWAIT);
+        if (n <= 0) throw std::runtime_error("short root trace");
+        return Json::parse(line, line + n);
+    };
+    const auto ready = receive();
+    ASSERT_EQ(ready.at("kind"), "ready");
+    const auto child = ready.at("pid").get<pid_t>();
+    ASSERT_EQ(getpgid(child), pid);
+    Fd childFd(static_cast<int>(syscall(SYS_pidfd_open, child, 0)));
+    ASSERT_GE(childFd.get(), 0);
+    const auto granted = receive();
+    ASSERT_EQ(granted.at("kind"), "granted");
+    const auto oldGrant = granted.at("grant").get<std::string>();
+    ASSERT_EQ(syscall(SYS_pidfd_send_signal, childFd.get(), SIGSTOP, nullptr, 0), 0);
+    ASSERT_EQ(kill(pid, SIGKILL), 0);
+    int status = 0;
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFSIGNALED(status));
+    ASSERT_EQ(WTERMSIG(status), SIGKILL);
+    ASSERT_EQ(waitpid(child, &status, WNOHANG), 0);
+    const auto initial = catalog();
+    ASSERT_EQ(initial.at("epoch"), 1u);
+    ASSERT_TRUE(initial.at("state").at("owners").contains("press"));
+    const auto slab = hub / "coordination/1/1.slab";
+    auto bytes = [&] {
+        std::ifstream input(slab, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto original = bytes();
+    ASSERT_FALSE(original.empty());
+    // A surviving writer denies a same-app replacement, not the owner lock.
+    EXPECT_EQ(runHub(), 1);
+    ASSERT_EQ(catalog().at("epoch"), 2u);
+    EXPECT_TRUE(catalog().at("state").at("live").empty());
+    EXPECT_TRUE(catalog().at("state").at("owners").empty());
+    EXPECT_THROW(HubDirectory::lockState(hub, "worker"), std::system_error);
+
+    // A distinct app can use the new hub while the old worker still holds its
+    // state lock. Reuse the first numeric broker token, never its authority.
+    std::ofstream(root) << R"(
+        [{"services":[{"id":"other","entry":"other.edict","input":{"old":)" << Json(oldGrant).dump() << R"(}}],
+          "resources":[{"id":"press","allow":["other"]}]}] from_json! @topology
+        [ {"action":"start"} ] @on.ready
+        [ {"action":"stop"} ] @on.complete
+        [ {"action":"fail"} ] @on.exit
+    )";
+    std::ofstream(base / "other.edict") << R"(
+        [ {"action":"resource_acquire","resource":"press"} ] @on.start
+        [ {"action":"resource_release","resource":"press"} @out seed.old @out.grant out ] @on.granted
+        [ {"action":"complete","payload":"replayed"} ] @on.resource_released
+        [ {"action":"complete"} @out event.payload @out.payload out ] @on.error
+        [ {"action":"none"} ] @on.stop
+    )";
+    ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+    ASSERT_EQ(events("granted").size(), 1u);
+    EXPECT_NE(events("granted").front().at("grant"), oldGrant);
+    ASSERT_EQ(events("complete").size(), 1u);
+    EXPECT_EQ(events("complete").front().at("payload"), "stale_grant");
+    EXPECT_TRUE(events("resource_released").empty());
+    EXPECT_EQ(catalog().at("epoch"), 3u);
+    EXPECT_FALSE(fs::equivalent(slab, hub / "coordination/3/1.slab"));
+    EXPECT_TRUE(original == bytes());
+    ASSERT_EQ(syscall(SYS_pidfd_send_signal, childFd.get(), SIGCONT, nullptr, 0), 0);
+    pollfd exited{childFd.get(), POLLIN, 0};
+    ASSERT_EQ(poll(&exited, 1, 3000), 1);
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    cleanup.group = -1;
+    EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) != 0);
+    Fd lock(HubDirectory::lockState(hub, "worker"));
+    EXPECT_GE(lock.get(), 0);
+}
+
+TEST_F(HubProcessTest, TopologyRequestIsIdempotentAcrossLaunches) {
+    resourceDemo();
+    changeRoot(R"("services":)", R"("request_id":"install-press","services":)");
+    ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+    ASSERT_EQ(events("topology_committed").size(), 1u);
+    const auto receipt = events("topology_committed").front();
+    ASSERT_EQ(events("granted").size(), 2u);
+    const auto first = events("granted").front().at("grant");
+    EXPECT_EQ(receipt.at("request_id"), "install-press");
+    EXPECT_EQ(receipt.at("epoch"), 1u);
+    EXPECT_LT(receipt.at("revision"), catalog().at("revision"));
+    ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+    EXPECT_EQ(events("topology_committed"), std::vector<Json>{receipt});
+    EXPECT_EQ(catalog().at("epoch"), 2u);
+    EXPECT_EQ(catalog().at("state").at("definition_epoch"), 1u);
+    ASSERT_EQ(events("granted").size(), 2u);
+    EXPECT_NE(events("granted").front().at("grant"), first);
+    EXPECT_FALSE(fs::exists(base / "hub/applications/holder/definitions/2.json"));
+    changeRoot("5000", "9000");
+    EXPECT_EQ(runHub(), 1);
+    EXPECT_TRUE(events("ready").empty());
+    EXPECT_TRUE(events("topology_committed").empty());
+    EXPECT_FALSE(fs::exists(base / "hub/applications/holder/definitions/3.json"));
+}
 
 TEST_F(HubProcessTest, ResourceRenewAndHandoff) {
     resourceDemo();

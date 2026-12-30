@@ -22,6 +22,9 @@ public:
         return publicationFloor_;
     }
     void commit(const nlohmann::json& state);
+    // Idempotent installation of a validated, immutable topology, not a
+    // request to resume a process. Returns the original durable receipt.
+    nlohmann::json installTopology(const std::string& requestId, const nlohmann::json& topology);
     void define(const std::string& id, const nlohmann::json& definition);
     static bool validId(const std::string& id);
 
@@ -31,7 +34,7 @@ public:
     // Returns a path relative to the pinned root FD for G106 verification.
     // The next catalog commit persists this version even if the offer is gone.
     std::string writePublicationManifest(uint32_t layer, uint64_t version, const std::string& bytes);
-    static int lockState(const std::string& path, const std::string& id);
+    static int lockState(const std::string& path, const std::string& id, uint64_t expectedEpoch = 0);
 
 private:
     int root_;
@@ -39,6 +42,7 @@ private:
     uint64_t epoch_ = 1;
     uint64_t revision_ = 0;
     uint64_t publicationFloor_ = 0;
+    nlohmann::json receipts_ = nlohmann::json::object();
     mutable std::mutex commitMutex_;
 };
 

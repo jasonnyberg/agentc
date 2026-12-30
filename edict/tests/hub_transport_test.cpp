@@ -1,4 +1,5 @@
 #include "../hub_transport.h"
+#include "core/root1_channel.h"
 #include <gtest/gtest.h>
 #include <sys/socket.h>
 
@@ -80,6 +81,34 @@ TEST(HubTransportTest, GrantOrderIsIndependentAndRecoveryMustMatch) {
     ++bad.grantToken;
     EXPECT_THROW(decoder.consume(bad), std::runtime_error);
     EXPECT_TRUE(decoder.consume(grant));
+}
+
+TEST(HubTransportTest, EpochAndIncarnationAreExactUnsignedIntegers) {
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);
+    Fd a(pair[0]), b(pair[1]);
+    Channel receiver{a.get(), 9007199254740993ULL, 7};
+    root1::sendPacket(b.get(), R"({"version":1,"kind":"stop","epoch":9007199254740992.0,"incarnation":7})");
+    EXPECT_THROW(receiver.receive(), std::runtime_error);
+    root1::sendPacket(b.get(), R"({"version":1,"kind":"stop","epoch":9007199254740993,"incarnation":7.0})");
+    EXPECT_THROW(receiver.receive(), std::runtime_error);
+    Channel sender{b.get(), receiver.epoch, receiver.incarnation};
+    sender.send({{"kind", "stop"}});
+    EXPECT_EQ(receiver.receive().at("kind"), "stop");
+}
+
+TEST(HubTransportTest, RejectsAmbiguousEpochFrames) {
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);
+    Fd a(pair[0]), b(pair[1]);
+    Channel receiver{a.get(), 2, 7};
+    root1::sendPacket(b.get(), R"({"version":1,"kind":"stop","epoch":1,"epoch":2,"incarnation":7})");
+    EXPECT_THROW(receiver.receive(), std::runtime_error);
+    std::string frame = R"({"version":1,"kind":"stop","epoch":2,"incarnation":7})";
+    frame.push_back('\0');
+    frame += "trailing bytes";
+    root1::sendPacket(b.get(), frame);
+    EXPECT_THROW(receiver.receive(), std::runtime_error);
 }
 
 TEST(HubTransportTest, OldIncarnationAndEpochFailClosed) {

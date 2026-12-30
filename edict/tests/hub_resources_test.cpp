@@ -96,9 +96,12 @@ TEST(HubResourcesTest, ExpiryStartsBeforeClaimAndRejectsDelayedDescriptors) {
     const auto token = d.grantToken;
     EXPECT_EQ(leases.claim(one, slot, token).at("payload"), "stale_grant");
     EXPECT_EQ(leases.claim(two, slot + 1, token).at("payload"), "stale_grant");
-    EXPECT_EQ(leases.claim(two, slot, token).at("cause"), "expired");
+    const auto accepted = leases.claim(two, slot, token);
+    EXPECT_EQ(accepted.at("cause"), "expired");
     EXPECT_EQ(leases.claim(two, slot, token).at("payload"), "stale_grant");
     Json release = {{"action", "resource_release"}, {"resource", "press"}, {"grant", std::to_string(token)}};
+    EXPECT_EQ(leases.action(two, release).at("payload"), "stale_grant");
+    release["grant"] = accepted.at("grant");
     EXPECT_EQ(leases.action(one, release).at("payload"), "stale_grant");
     ASSERT_EQ(leases.action(two, release).at("kind"), "resource_released");
     EXPECT_EQ(leases.deadline(), Clock::time_point::max());

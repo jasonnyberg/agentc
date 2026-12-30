@@ -40,6 +40,42 @@ protected:
     }
 };
 
+TEST_F(HubPublicationTest, RootCrashDoesNotAdoptStagingOrUncommittedManifest) {
+    // The old producer can retain writable bytes. Neither its uncommitted
+    // stage nor a finished manifest without a catalog commit is a new offer.
+    const auto layer = grants->leaseStream();
+    auto* stage = reserve(9, layer);
+    ASSERT_NE(stage, nullptr);
+    Fd writer(dup(stage->backing.get()));
+    ASSERT_GE(writer.get(), 0);
+    grants.reset();
+    store.reset();
+    ASSERT_EXIT({
+        HubDirectory crashed(path);
+        root1::Root1ResourceBroker old;
+        HubPublications prior(old, crashed);
+        root1::MailboxDescriptor d;
+        if (!encodeMessage(d, 42, "producer", "op", "", false)) _exit(2);
+        d.correlationId = 10;
+        auto* stage = prior.reserve(7, 8, "reader", 16384, d);
+        if (!stage) _exit(3);
+        const auto meta = writePayload(stage->backing.get(), "dead", 4096);
+        prior.publish(7, stage->notification.payloadHandle.layerId, 10, meta);
+        raise(SIGKILL); // manifest synced, but no visibility checkpoint
+    }, testing::KilledBySignal(SIGKILL), "");
+    store = std::make_unique<HubDirectory>(path);
+    root1::Root1ResourceBroker nextBroker;
+    HubPublications next(nextBroker, *store);
+    ASSERT_EQ(store->epoch(), 3u);
+    EXPECT_TRUE(std::filesystem::exists(path + "/publications/2/1-10.json"));
+    EXPECT_TRUE(next.catalog().empty());
+    EXPECT_FALSE(nextBroker.lookupPublication(1));
+    EXPECT_FALSE(next.acquire(8, 1, 10, 7));
+    auto late = writePayload(writer.get(), "late", 4096);
+    EXPECT_THROW(next.publish(7, layer, 9, late), std::runtime_error);
+    EXPECT_TRUE(next.catalog().empty());
+}
+
 TEST_F(HubPublicationTest, BoundToProducerReaderAndVersion) {
     auto* item = reserve(11);
     ASSERT_NE(item, nullptr);

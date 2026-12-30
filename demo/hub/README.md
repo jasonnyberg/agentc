@@ -14,7 +14,7 @@ events rather than stall the broker. `on.stop` must return `{"action":"none"}`;
 failure during shutdown marks the run failed.
 Inspect `$hub/catalog.json` after exit: `state.status` should be `stopped`,
 `state.live` empty. Reusing the directory advances the epoch, not the service
-counter. Each launch leaves its definitions and coordination files on disk;
+counter. The hub retains definition records and coordination files on disk;
 use a dedicated runtime directory and retire it only when no users remain.
 
 `root.edict` declares the topology and starts the demo. `requester.edict` sends
@@ -26,9 +26,9 @@ The root returns the combined string in its `stop` action.
 
 - Entries are trusted regular files beside the root script. Root1 spawns the
   same executable for each entry. Only the private control channel crosses exec;
-  the child receives its individual shared inbox and eventfd over that channel.
+  the worker receives its individual shared inbox and eventfd over that channel.
   Do not put credentials in `input`: definitions are recorded in the catalog.
-- Root `on.ready` authorizes `start` after all children are ready. `on.complete`
+- Root `on.ready` authorizes `start` after all workers are ready. `on.complete`
   returns `stop` or `none`. `on.exit` can request `restart` after an unexpected
   running service exit (at most three replacements per service). There is no
   automatic replay. Startup failure or `fail` aborts the group.
@@ -42,6 +42,35 @@ The root returns the combined string in its `stop` action.
 - The directory is not a join endpoint. State locks isolate writers, but this
   mode does not snapshot or restore service workspaces. No durable queue or
   hostile same-user isolation is implied.
+
+## Supervisor restarts and topology receipts
+
+AgentC is being developed as a secure application platform. The hub is designed
+to keep application state private and to grant only the access the root program
+declares. Tests use local, disposable hubs and their own worker processes.
+This is a cooperative, same-user design, not a sandbox for untrusted code.
+
+Each supervisor launch reserves a new epoch and creates fresh inboxes. Earlier
+grants and control frames are invalid. A worker still holding its application
+writer lock blocks another instance of that application, not a different app.
+Grant strings are opaque: save and return the entire value, never just a number.
+
+To retry an installation after a lost acknowledgment, set a stable top-level
+`request_id` alongside `services` in the root topology, for example
+`"request_id":"press-v1"`. Use the same hub directory and unchanged declarations.
+
+- The supervisor commits the service definitions, routes and resource policy
+  before reporting `topology_committed`. If the trace is lost, consult
+  `catalog.json` → `topology_receipts` or retry the same request. The receipt
+  contains the original installation epoch and revision, not the current launch
+  epoch. An ID reused with different declarations is rejected before launch.
+- A retry starts new processes; it does not replay grants, messages or VM state.
+  The receipt covers declarations, not the contents of external script files
+  or successful service execution. Use trusted, versioned entry files.
+- Request IDs follow service naming rules. A directory retains up to 1024
+  receipts without eviction. Keep the referenced `coordination/<epoch>/topology.json`
+  and `applications/<id>/definitions/<epoch>.json` records. Without `request_id`,
+  each launch writes new definitions as before.
 
 ## Logical resource leases
 
@@ -102,7 +131,7 @@ closing its FD, releases the mapping, then reports `262144:ABCDEFGH`.
   Staging and acquisition each have a five-second deadline. A staging timeout
   or unclaimed one-shot timeout fails the group. Pins last until release or exit.
   `pins_reclaimed` on each `reaped` event counts unreleased reader pins. If a
-  reader dies during staging, a later producer commit reports `peer_lost`
+  reader process exits during staging, a later producer commit reports `peer_lost`
   instead of sending the old payload to the replacement.
 - `$hub/publications/<epoch>/<layer>-<version>.json` is a historical manifest, not access
   to a payload. The sealed memfd is transient; no payload recovery after restart.

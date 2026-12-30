@@ -134,7 +134,6 @@ public:
                 throw std::runtime_error("invalid or duplicate service definition");
             auto source = readSource(scripts, entry);
             services.try_emplace(id, id, std::move(source), def.value("input", Json::object()), broker);
-            store.define(id, def);
         }
         const auto routes = topology.value("routes", Json::array());
         if (!routes.is_array() || routes.size() > 1024) throw std::runtime_error("invalid hub routes");
@@ -162,6 +161,16 @@ public:
         for (const auto& [id, service] : services) ids.insert(id);
         leases.configure(resources, ids);
         state = {{"services", definitions}, {"routes", routes}, {"resources", resources}};
+        if (topology.contains("request_id")) {
+            // The receipt covers durable declarations only. Starting live
+            // services always requires a new epoch, even on a retry.
+            const auto ack = store.installTopology(topology.at("request_id"), state);
+            state["definition_epoch"] = ack.at("epoch");
+            state["request_id"] = ack.at("request_id");
+            report(ack);
+        } else {
+            for (const auto& def : definitions) store.define(def.at("id"), def);
+        }
         checkpoint("starting");
     }
 

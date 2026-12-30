@@ -87,6 +87,8 @@ TEST_F(HubDirectoryTest, RejectsBrokenOrUnsupportedCatalogWithoutReplacingIt) {
         R"({"version":1,"epoch":1.0,"revision":1,"state":{}})",
         R"({"version":1,"epoch":1,"revision":1,"publication_floor":-1,"state":{}})",
         R"({"version":1,"epoch":1,"revision":1,"publication_floor":"8","state":{}})",
+        R"({"version":1,"epoch":1,"epoch":2,"revision":3,"state":{}})",
+        R"({"version":1,"epoch":1,"revision":2,"state":{},"topology_receipts":{"a":{"epoch":1,"revision":2,"revision":2}}})",
         R"({"version":1,"epoch":1,"revision":1})",
         R"({"version":1,"epoch":18446744073709551615,"revision":1,"state":{}})",
         R"({"version":1,"epoch":1,"revision":18446744073709551615,"state":{}})"}) {
@@ -126,6 +128,99 @@ TEST_F(HubDirectoryTest, CommitRefusesReplacedCatalogSymlink) {
     fs::rename(base / "target", root / "catalog.json");
     owner.commit({{"status", "ok"}});
     EXPECT_EQ(catalog().at("revision"), before.at("revision").get<uint64_t>() + 1);
+}
+
+TEST_F(HubDirectoryTest, TopologyRetryAfterCommitBeforeAcknowledgment) {
+    const auto topology = json::parse(R"({"services":[{"id":"echo","entry":"echo.edict"}],"routes":[]})");
+    // End the test supervisor after the durable rename and before any
+    // response reaches its caller. The retry knows only the original input.
+    ASSERT_EXIT({
+        HubDirectory first(root);
+        first.installTopology("setup-1", topology);
+        ::_exit(0);
+    }, testing::ExitedWithCode(0), "");
+    const auto committed = catalog();
+    const auto receipt = committed.at("topology_receipts").at("setup-1");
+    EXPECT_EQ(receipt.at("revision"), committed.at("revision"));
+    EXPECT_EQ(receipt.at("epoch"), committed.at("epoch"));
+    const auto record = root / "coordination/1/topology.json";
+    const auto original = contents(record);
+    HubDirectory next(root);
+    const auto before = catalog();
+    const auto ack = next.installTopology("setup-1", topology);
+    EXPECT_EQ(ack.at("kind"), "topology_committed");
+    EXPECT_EQ(ack.at("request_id"), "setup-1");
+    EXPECT_EQ(ack.at("epoch"), receipt.at("epoch"));
+    EXPECT_EQ(ack.at("revision"), receipt.at("revision"));
+    EXPECT_EQ(next.installTopology("setup-1", topology), ack);
+    EXPECT_EQ(catalog(), before);
+    EXPECT_TRUE(before.at("state").empty());
+    EXPECT_FALSE(fs::exists(root / "applications/echo/definitions/2.json"));
+    EXPECT_FALSE(fs::exists(root / "coordination/2/topology.json"));
+    EXPECT_EQ(contents(record), original);
+    auto changed = topology;
+    changed["services"][0]["entry"] = "other.edict";
+    EXPECT_THROW(next.installTopology("setup-1", changed), std::runtime_error);
+    std::ofstream(root / "applications/echo/definitions/1.json") << "{}";
+    EXPECT_THROW(next.installTopology("setup-1", topology), std::runtime_error);
+    fs::remove(record);
+    EXPECT_THROW(next.installTopology("setup-1", topology), std::system_error);
+    EXPECT_EQ(catalog(), before);
+}
+
+TEST_F(HubDirectoryTest, TopologyRetryChecksOriginalReceiptRevision) {
+    const auto topology = json::parse(R"({"services":[{"id":"echo","entry":"echo.edict"}]})");
+    {
+        HubDirectory first(root);
+        first.installTopology("install", topology);
+        first.commit({{"status", "stopped"}});
+    }
+    // A different, otherwise valid revision must not be acknowledged as the
+    // original installation, even when the declaration bytes are unchanged.
+    auto doc = catalog();
+    doc["topology_receipts"]["install"]["revision"] = doc.at("revision");
+    std::ofstream(root / "catalog.json") << doc.dump();
+    HubDirectory next(root);
+    const auto before = catalog();
+    EXPECT_THROW(next.installTopology("install", topology), std::runtime_error);
+    EXPECT_EQ(catalog(), before);
+}
+
+TEST_F(HubDirectoryTest, TopologyNeverAdoptsAnUncommittedDefinition) {
+    const auto topology = json::parse(R"({"services":[{"id":"echo","entry":"new.edict"}]})");
+    ASSERT_EXIT({
+        HubDirectory first(root);
+        first.define("echo", {{"entry", "old.edict"}});
+        ::_exit(0);
+    }, testing::ExitedWithCode(0), "");
+    HubDirectory next(root);
+    EXPECT_TRUE(catalog().at("topology_receipts").empty());
+    EXPECT_EQ(next.installTopology("setup-1", topology).at("epoch"), 2u);
+    const auto definitions = root / "applications/echo/definitions";
+    EXPECT_EQ(json::parse(contents(definitions / "1.json")).at("entry"), "old.edict");
+    EXPECT_EQ(json::parse(contents(definitions / "2.json")).at("entry"), "new.edict");
+}
+
+TEST_F(HubDirectoryTest, RejectsInconsistentTopologyReceiptsBeforeAdvancingEpoch) {
+    {
+        HubDirectory first(root);
+        first.installTopology("install", json::parse(R"({"services":[{"id":"echo"}]})"));
+    }
+    const auto good = catalog();
+    const auto path = root / "catalog.json";
+    for (const auto* receipts : {R"([])", R"({"bad/id":{"epoch":1,"revision":2}})",
+           R"({"install":{"epoch":1.0,"revision":2}})", R"({"install":{"epoch":2,"revision":2}})",
+           R"({"install":{"epoch":1,"revision":3}})", R"({"install":{"epoch":1,"revision":1}})",
+           R"({"install":{"epoch":1,"revision":2},"again":{"epoch":1,"revision":2}})"}) {
+        SCOPED_TRACE(receipts);
+        auto doc = good;
+        doc["topology_receipts"] = json::parse(receipts);
+        std::ofstream(path) << doc.dump();
+        ASSERT_THROW(HubDirectory{root}, std::exception);
+        EXPECT_EQ(catalog(), doc);
+    }
+    std::ofstream(path) << good.dump();
+    EXPECT_EQ(HubDirectory(root).epoch(), 2u);
 }
 
 TEST_F(HubDirectoryTest, CrashPreservesHighestVersionButNotLiveOffers) {
@@ -196,7 +291,8 @@ TEST_F(HubDirectoryTest, StateLockFencesReplacementAcrossOwnerRestart) {
     next.define("other", json::object());
     ::close(HubDirectory::lockState(root, "other"));
     ::close(writer);
-    ::close(HubDirectory::lockState(root, "echo"));
+    EXPECT_THROW(HubDirectory::lockState(root, "echo", 1), std::runtime_error);
+    ::close(HubDirectory::lockState(root, "echo", next.epoch()));
 }
 
 TEST_F(HubDirectoryTest, RejectsUnsafeApplicationIdsAndPaths) {

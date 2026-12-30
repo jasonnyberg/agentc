@@ -190,13 +190,14 @@ int runChild() {
     const auto welcome = readPacket(socket.get(), &file, &bell);
     channel.epoch = welcome.at("epoch").get<uint64_t>();
     channel.incarnation = welcome.at("incarnation").get<uint64_t>();
-    if (welcome.at("kind") != "welcome" || !channel.epoch || !channel.incarnation)
+    if (welcome.at("kind") != "welcome" || !channel.epoch || !channel.incarnation ||
+        !welcome.at("participant").is_number_unsigned() || !welcome.at("generation").is_number_unsigned())
         throw std::runtime_error("invalid hub bootstrap");
     auto slab = root1::CoordinationSlab::createFromFd(file.get(), false);
     auto* slot = slab->findParticipantSlot(welcome.at("participant").get<uint64_t>());
     if (!slot || slab->header().epoch.load() != channel.epoch || slot->generation.load() != welcome.at("generation"))
         throw std::runtime_error("stale hub inbox");
-    Fd writer(HubDirectory::lockState(welcome.at("directory"), welcome.at("id")));
+    Fd writer(HubDirectory::lockState(welcome.at("directory"), welcome.at("id"), channel.epoch));
     HubProgram program(welcome.at("source"), welcome.at("input"));
     return serve(channel, program, bell.get(), slot->mailbox);
 }
