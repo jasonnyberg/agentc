@@ -1,0 +1,19 @@
+# Both managed recipients must be explicitly authorized for the same operation.
+[{
+  "services":[
+    {"id":"producer","entry":"fanout_producer.edict"},
+    {"id":"printer","entry":"fanout_printer.edict"},
+    {"id":"aggregate","entry":"fanout_aggregate.edict"}
+  ],
+  "routes":[
+    {"from":"producer","to":"printer","op":"sample","publication":true},
+    {"from":"producer","to":"aggregate","op":"sample","publication":true},
+    {"from":"aggregate","to":"printer","op":"holding"},
+    {"from":"printer","to":"aggregate","op":"printed"}
+  ]
+}] from_json! @topology
+[ {"action":"start"} ] @on.ready
+[ {"aggregate":"yes"} overlay.new! event.from overlay.has! test &
+    {"action":"stop"} @out event.payload @out.payload out
+  | {"action":"fail","payload":"unexpected_completion"} ] @on.complete
+[ {"action":"fail"} ] @on.exit

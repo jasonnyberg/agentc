@@ -61,8 +61,16 @@ int serve(const Channel& channel, HubProgram& program, int bell, root1::MailboxR
             if (!repeat || data.empty() || data.size() > kMaxPayloadBytes / repeat)
                 throw std::runtime_error("publication budget exceeded");
             Json frame = {{"kind", "reserve"}, {"request", ++request}, {"size", data.size() * repeat},
-                          {"to", action.at("to")}, {"op", action.at("op")}};
-            if (event.at("kind") == "reader_joined") frame["reader_incarnation"] = event.at("reader_incarnation");
+                          {"op", action.at("op")}};
+            if (action.contains("targets")) {
+                if (action.contains("to") || action.contains("reader_incarnation") ||
+                    event.at("kind") == "reader_joined")
+                    throw std::runtime_error("fan-out publish cannot select an independent reader");
+                frame["targets"] = action.at("targets");
+            } else {
+                frame["to"] = action.at("to");
+                if (event.at("kind") == "reader_joined") frame["reader_incarnation"] = event.at("reader_incarnation");
+            }
             channel.send(frame);
             writes.emplace(request, PendingWrite{std::move(data), repeat});
             return;
@@ -82,7 +90,7 @@ int serve(const Channel& channel, HubProgram& program, int bell, root1::MailboxR
         channel.send({{"kind", "action"}, {"request", ++request}, {"body", action},
                       {"correlation", name == "reply" ? correlation : 0}});
     };
-    channel.send({{"kind", "ready"}});
+    channel.send({{"kind", "ready"}, {"shared_words", program.sharedWordCount()}});
     for (;;) {
         // Leave undispatched messages in the shared ring while awaiting a
         // grant. Don't spin on an unread doorbell or miss a coalesced wake.
@@ -201,7 +209,13 @@ int runChild() {
     if (!slot || slab->header().epoch.load() != channel.epoch || slot->generation.load() != welcome.at("generation"))
         throw std::runtime_error("stale hub inbox");
     Fd writer(HubDirectory::lockState(welcome.at("directory"), welcome.at("id"), channel.epoch));
-    HubProgram program(welcome.at("source"), welcome.at("input"));
+    control.revents = 0;
+    if (poll(&control, 1, kStartupMs) != 1) throw std::runtime_error("hub code bootstrap timeout");
+    Fd codeFd;
+    auto code = channel.receiveCode(codeFd);
+    auto image = std::make_shared<HubCode>(codeFd.get(), code.at("metadata"));
+    codeFd.reset();
+    HubProgram program(std::move(image), welcome.at("input"));
     return serve(channel, program, bell.get(), slot->mailbox);
 }
 } // namespace agentc::edict::hub

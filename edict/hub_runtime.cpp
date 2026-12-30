@@ -2,6 +2,7 @@
 // reach the root Edict VM; service traffic stays in the native event pump.
 #include "hub_runtime.h"
 #include "hub_directory.h"
+#include "hub_payload.h"
 #include "hub_program.h"
 #include "hub_publication.h"
 #include "hub_resources.h"
@@ -88,9 +89,21 @@ std::string readSource(int directory, const std::string& file) {
 }
 
 enum class Phase { Hello, Loading, Ready, Running };
+struct CodeImage {
+    Fd file;
+    Json metadata;
+
+    explicit CodeImage(const std::string& source) {
+        const auto bytes = compileHubCode(source);
+        Fd staging(createPayload(bytes.size()));
+        metadata = writePayload(staging.get(), bytes, 1);
+        file.reset(sealPayload(staging.get(), metadata));
+    }
+};
+
 struct Service {
     const std::string id;
-    const std::string source;
+    const CodeImage& code;
     const Json input;
     Broker& broker;
     Fd control, file, pidFd;
@@ -101,8 +114,8 @@ struct Service {
     Clock::time_point deadline;
     unsigned restarts = 0;
 
-    Service(const std::string& name, std::string script, Json seed, Broker& owner)
-        : id(name), source(std::move(script)), input(std::move(seed)), broker(owner) {}
+    Service(const std::string& name, const CodeImage& image, Json seed, Broker& owner)
+        : id(name), code(image), input(std::move(seed)), broker(owner) {}
 
     // A possibly live writer must never share backing with its replacement.
     // Reap only our own unreaped PID, then detach BEFORE destroying the mapping.
@@ -150,8 +163,9 @@ public:
             auto entry = def.at("entry").get<std::string>();
             if (!HubDirectory::validId(id) || id.size() > 48 || !HubDirectory::validId(entry) || services.count(id))
                 throw std::runtime_error("invalid or duplicate service definition");
-            auto source = readSource(scripts, entry);
-            services.try_emplace(id, id, std::move(source), def.value("input", Json::object()), broker);
+            auto image = images.find(entry);
+            if (image == images.end()) image = images.try_emplace(entry, readSource(scripts, entry)).first;
+            services.try_emplace(id, id, image->second, def.value("input", Json::object()), broker);
         }
         const auto routes = topology.value("routes", Json::array());
         if (!routes.is_array() || routes.size() > 1024) throw std::runtime_error("invalid hub routes");
@@ -232,6 +246,9 @@ private:
     Fd epoll;
     HubReaders readers{store, broker, publications};
     Json state;
+    // One sealed code image per entry, including replacements. Images outlive
+    // services borrowing them; no seed or live bindings enter the image.
+    std::map<std::string, const CodeImage> images;
     std::map<std::string, Service> services;
     std::map<std::tuple<std::string, std::string, std::string>, bool> grants;
     // Zero requests a fresh one-shot layer; nonzero layers belong to one route.
@@ -288,15 +305,20 @@ private:
             if (hello.at("kind") != "hello") throw std::runtime_error("expected hello");
             const auto* slot = s.slab->findParticipantSlot(s.participant);
             channel(s).send({{"kind", "welcome"}, {"directory", path}, {"id", s.id}, {"input", s.input},
-                             {"source", s.source}, {"participant", s.participant}, {"generation", slot->generation.load()}},
+                             {"participant", s.participant}, {"generation", slot->generation.load()}},
                             {s.file.get(), broker.participantEventFd(s.participant)});
+            channel(s).send({{"kind", "code"}, {"metadata", s.code.metadata}}, {s.code.file.get()});
             s.phase = Phase::Loading;
             return;
         }
-        if (s.phase != Phase::Loading || channel(s).receive().at("kind") != "ready")
+        if (s.phase != Phase::Loading) throw std::runtime_error("expected loading service");
+        const auto ready = channel(s).receive();
+        if (ready.at("kind") != "ready" || !ready.at("shared_words").is_number_unsigned())
             throw std::runtime_error("expected ready");
         s.phase = Phase::Ready;
-        report({{"kind", "ready"}, {"id", s.id}, {"pid", s.pid}, {"incarnation", s.incarnation}});
+        report({{"kind", "ready"}, {"id", s.id}, {"pid", s.pid}, {"incarnation", s.incarnation},
+                {"code_dev", s.code.metadata.at("dev")}, {"code_ino", s.code.metadata.at("ino")},
+                {"shared_words", ready.at("shared_words")}});
         for (auto& [id, peer] : services)
             if (peer.phase != Phase::Ready && peer.phase != Phase::Running) return;
         auto action = policy.turn({{"kind", "ready"}, {"from", s.id}});
@@ -313,10 +335,16 @@ private:
         if (readers.start(epoll.get())) report({{"kind", "listening"}, {"epoch", store.epoch()}});
     }
 
-    void error(Service& s, const std::string& reason, uint64_t correlation, bool reservation = false) {
-        report({{"kind", "error"}, {"id", s.id}, {"payload", reason}, {"correlation", correlation}});
+    void error(Service& s, const std::string& reason, uint64_t correlation, bool reservation = false,
+               const std::string& target = {}) {
+        Json trace = {{"kind", "error"}, {"id", s.id}, {"payload", reason}, {"correlation", correlation}};
         Json event = {{"kind", "error"}, {"payload", reason}, {"correlation", std::to_string(correlation)}};
         if (reservation) event["reservation"] = correlation;
+        if (!target.empty()) {
+            trace["target"] = target;
+            event["target"] = target;
+        }
+        report(trace);
         channel(s).send(event);
     }
 
@@ -359,27 +387,48 @@ private:
     }
 
     void reserve(Service& s, const Json& frame) {
-        const auto target = frame.at("to").get<std::string>();
         const auto op = frame.at("op").get<std::string>();
         const auto request = frame.at("request").get<uint64_t>();
-        const auto grant = publicationGrants.find({s.id, target, op});
-        uint64_t recipient;
+        std::vector<HubPublications::RecipientSpec> recipients;
         uint32_t stream = 0;
-        if (frame.contains("reader_incarnation")) {
-            recipient = readers.destination(s.id, target, op, frame.at("reader_incarnation"));
-            if (!recipient) return error(s, "peer_lost", request, true);
+        if (frame.contains("targets")) {
+            if (!frame.at("targets").is_array() || frame.at("targets").size() < 2 ||
+                frame.contains("to") || frame.contains("reader_incarnation"))
+                return error(s, "invalid_targets", request, true);
+            std::set<std::string> unique;
+            for (const auto& value : frame.at("targets")) {
+                if (!value.is_string()) return error(s, "invalid_targets", request, true);
+                const auto target = value.get<std::string>();
+                if (!unique.insert(target).second) return error(s, "invalid_targets", request, true);
+                const auto grant = publicationGrants.find({s.id, target, op});
+                if (grant == publicationGrants.end()) return error(s, "denied", request, true);
+                if (grant->second != 0) return error(s, "fanout_replace_unsupported", request, true);
+                const auto service = services.find(target);
+                if (service == services.end() || service->second.phase != Phase::Running)
+                    return error(s, "unavailable", request, true);
+                recipients.push_back({service->second.incarnation, target});
+            }
         } else {
-            if (grant == publicationGrants.end()) return error(s, "denied", request, true);
-            auto& to = services.at(target);
-            if (to.phase != Phase::Running) return error(s, "unavailable", request, true);
-            recipient = to.incarnation;
-            stream = grant->second;
+            const auto target = frame.at("to").get<std::string>();
+            const auto grant = publicationGrants.find({s.id, target, op});
+            uint64_t recipient;
+            if (frame.contains("reader_incarnation")) {
+                recipient = readers.destination(s.id, target, op, frame.at("reader_incarnation"));
+                if (!recipient) return error(s, "peer_lost", request, true);
+            } else {
+                if (grant == publicationGrants.end()) return error(s, "denied", request, true);
+                const auto service = services.find(target);
+                if (service == services.end() || service->second.phase != Phase::Running)
+                    return error(s, "unavailable", request, true);
+                recipient = service->second.incarnation;
+                stream = grant->second;
+            }
+            recipients.push_back({recipient, target});
         }
         root1::MailboxDescriptor d;
         d.correlationId = allocateCorrelation();
         if (!encodeMessage(d, s.participant, s.id, op, "", false)) return error(s, "operation_too_long", request, true);
-        const auto* item = publications.reserve(s.incarnation, recipient, target,
-                                                frame.at("size").get<size_t>(), d, stream);
+        const auto* item = publications.reserve(s.incarnation, recipients, frame.at("size").get<size_t>(), d, stream);
         if (!item) return error(s, "would_block", request, true);
         channel(s).send({{"kind", "stage"}, {"request", request}, {"layer", item->notification.payloadHandle.layerId},
                          {"publication", item->version}}, {item->backing.get()});
@@ -394,25 +443,30 @@ private:
             auto* item = publications.publish(s.incarnation, layer, version, frame.at("metadata"));
             if (!item) return error(s, "peer_lost", version);
             checkpoint("running"); // visibility must precede notification
-            const auto target = services.find(item->target);
-            bool sent;
-            if (target == services.end()) {
-                sent = readers.deliver(*item);
-            } else {
-                auto& to = target->second;
-                if (to.phase != Phase::Running || to.incarnation != item->reader)
-                    throw std::runtime_error("publication reader changed");
-                item->notification.sequence = to.sequence + 1;
-                sent = broker.sendMailboxDescriptor(to.participant, item->notification);
-                if (sent) ++to.sequence;
-            }
-            if (!sent) {
-                publications.retire(layer, version);
-                checkpoint("running");
-                return error(s, "would_block", version);
+            const auto metadata = item->metadata;
+            const auto size = item->size;
+            std::vector<std::pair<uint64_t, std::string>> targets;
+            for (const auto& [recipient, grant] : item->recipients)
+                targets.emplace_back(recipient, grant.target);
+            for (const auto& [recipient, targetName] : targets) {
+                const auto target = services.find(targetName);
+                bool sent = false;
+                if (target != services.end() && target->second.phase == Phase::Running &&
+                    target->second.incarnation == recipient) {
+                    auto descriptor = publications.notification(recipient, layer, version);
+                    descriptor.sequence = target->second.sequence + 1;
+                    sent = broker.sendMailboxDescriptor(target->second.participant, descriptor);
+                    if (sent) ++target->second.sequence;
+                } else if (target == services.end() && targets.size() == 1) {
+                    sent = readers.deliver(*item);
+                }
+                if (!sent) {
+                    publications.abandon(recipient, layer, version);
+                    error(s, target == services.end() ? "peer_lost" : "would_block", version, false, targetName);
+                }
             }
             report({{"kind", "published"}, {"pid", s.pid}, {"layer", layer}, {"version", version},
-                    {"dev", item->metadata.at("dev")}, {"ino", item->metadata.at("ino")}, {"size", item->size}});
+                    {"dev", metadata.at("dev")}, {"ino", metadata.at("ino")}, {"size", size}});
         } else if (kind == "acquire") {
             const auto* item = publications.acquire(s.incarnation, layer, version, frame.at("generation"));
             if (!item) return error(s, "stale_publication", version);
@@ -427,7 +481,7 @@ private:
                     {"dev", frame.at("dev")}, {"ino", frame.at("ino")}, {"size", frame.at("size")}});
         } else if (kind == "release") {
             publications.pinned(s.incarnation, layer, version);
-            publications.retire(layer, version);
+            publications.release(s.incarnation, layer, version);
             report({{"kind", "released"}, {"pid", s.pid}, {"layer", layer}, {"version", version}});
             channel(s).send({{"kind", "released"}, {"view", std::to_string(version)}});
         } else throw std::runtime_error("unknown publication command");

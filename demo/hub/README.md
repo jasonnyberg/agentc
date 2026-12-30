@@ -27,6 +27,11 @@ The root returns the combined string in its `stop` action.
 - Entries are trusted regular files beside the root script. Root1 spawns the
   same executable for each entry. Only the private control channel crosses exec;
   the worker receives its individual shared inbox and eventfd over that channel.
+  Managed workers also receive a sealed read-only compiled image, one per entry
+  for the supervisor's lifetime. `ready` traces report the image device/inode
+  and the number of mapped handler/helper bindings. The VM owns its private
+  bindings, seed and activation state; unmatched generated words compile locally.
+  Images are not persisted, and are not a format for executing untrusted bytecode.
   Do not put credentials in `input`: definitions are recorded in the catalog.
 - Root `on.ready` authorizes `start` after all workers are ready. `on.complete`
   returns `stop`, `none` or a reader membership change (below).
@@ -43,6 +48,27 @@ The root returns the combined string in its `stop` action.
 - The directory alone does not enable attachment. State locks isolate writers,
   but this mode does not snapshot or restore service workspaces. There is no
   durable queue or isolation from other processes running as the same user.
+
+## Same-version publication fan-out (Linux)
+
+```sh
+python3 -B demo/hub/fanout.py --binary build/edict/edict
+```
+
+`fanout.edict` starts a producer, printer and aggregator as separate managed
+processes. The producer requests one `publish` with a `targets` array; the root
+must separately grant `publication:true` for every named recipient and the
+operation. The existing `to` form still addresses one reader. This fixture uses
+managed one-shot routes, not version replacement or independent client admission.
+
+The aggregator counts passing observations and keeps its mapping until the
+printer reads the label and releases its view. The final result is
+`sample|passes:2`. The runner checks equal version and backing device/inode,
+independent releases, and clean shutdown. It also removes one publication grant
+in a temporary fixture and checks that the entire request is denied. The lag
+fields are nanoseconds from the supervisor's `published` trace to each reader's
+`mapped` and `released` trace. This controlled ordering check sets no latency
+target and is registered as `hub_fanout_smoke` when Python is available.
 
 ## Measuring the platform (Linux)
 

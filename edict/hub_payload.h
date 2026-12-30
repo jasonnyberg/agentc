@@ -26,6 +26,7 @@ public:
 
     size_t size() const { return size_; }
     std::string slice(size_t offset, size_t length) const;
+    std::string_view bytes() const { return {mapping_, size_}; }
 
 private:
     size_t size_;

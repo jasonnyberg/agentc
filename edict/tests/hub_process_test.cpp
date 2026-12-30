@@ -3,13 +3,16 @@
 #include <nlohmann/json.hpp>
 #include "../hub_directory.h"
 #include "../hub_payload.h"
+#include "../hub_program.h"
 
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <set>
 #include <string_view>
 #include <fcntl.h>
 #include <signal.h>
@@ -477,6 +480,60 @@ TEST_F(HubProcessTest, TopologyRequestIsIdempotentAcrossLaunches) {
     EXPECT_TRUE(events("ready").empty());
     EXPECT_TRUE(events("topology_committed").empty());
     EXPECT_FALSE(fs::exists(base / "hub/applications/holder/definitions/3.json"));
+}
+
+TEST_F(HubProcessTest, SameEntryKeepsPrivateBindingsAcrossRequests) {
+    demo();
+    std::ofstream(base / "root.edict") << R"(
+        [{"services":[
+          {"id":"echo_a","entry":"echo.edict","input":{"prefix":"alpha"}},
+          {"id":"echo_b","entry":"echo.edict","input":{"prefix":"beta"}},
+          {"id":"driver_a","entry":"requester.edict","input":{"target":"echo_a","first":"red","second":"blue"}},
+          {"id":"driver_b","entry":"requester.edict","input":{"target":"echo_b","first":"green","second":"gold"}}
+        ],"routes":[
+          {"from":"driver_a","to":"echo_a","op":"echo","reply":true},
+          {"from":"driver_b","to":"echo_b","op":"echo","reply":true}
+        ]}] from_json! @topology
+        "" @workspace.completed
+        [ {"action":"start"} ] @on.ready
+        [ workspace.completed test & {"action":"stop"} |
+          workspace < "yes" /@completed > / {"action":"none"} ] @on.complete
+        [ {"action":"fail"} ] @on.exit
+    )";
+    std::ifstream input(base / "requester.edict");
+    std::string requester{std::istreambuf_iterator<char>(input), {}};
+    constexpr std::string_view fixedTarget = R"("to":"echo",)";
+    const auto target = requester.find(fixedTarget);
+    ASSERT_NE(target, std::string::npos);
+    requester.erase(target, fixedTarget.size());
+    const auto payload = requester.find("text @out.payload");
+    ASSERT_NE(payload, std::string::npos);
+    requester.insert(payload, "seed.target @out.to\n    ");
+    std::ofstream(base / "requester.edict") << requester;
+
+    ASSERT_EQ(runHub(), 0) << Json(trace).dump();
+    std::set<Json> pids;
+    std::map<std::string, std::pair<Json, Json>> backing;
+    for (const auto& ready : events("ready")) {
+        pids.insert(ready.at("pid"));
+        const auto id = ready.at("id").get<std::string>();
+        backing.emplace(id, std::make_pair(ready.at("code_dev"), ready.at("code_ino")));
+        EXPECT_GT(ready.at("shared_words").get<size_t>(), 0u) << id;
+    }
+    EXPECT_EQ(pids.size(), 4u);
+    ASSERT_EQ(backing.size(), 4u);
+    EXPECT_EQ(backing.at("echo_a"), backing.at("echo_b"));
+    EXPECT_EQ(backing.at("driver_a"), backing.at("driver_b"));
+    EXPECT_NE(backing.at("echo_a"), backing.at("driver_a"));
+    const auto completions = events("complete");
+    ASSERT_EQ(completions.size(), 2u);
+    std::set<Json> replies;
+    for (const auto& complete : completions)
+        replies.insert(complete.at("payload"));
+    EXPECT_EQ(replies, (std::set<Json>{"alpha:red:1|alpha:blue:2", "beta:green:1|beta:gold:2"}));
+    EXPECT_EQ(events("reaped").size(), 4u);
+    EXPECT_TRUE(events("error").empty());
+    EXPECT_TRUE(catalog().at("state").at("live").empty());
 }
 
 TEST_F(HubProcessTest, ResourceRenewAndHandoff) {
@@ -968,9 +1025,14 @@ TEST_F(HubProcessTest, PublicationBurstResumesAfterStagingGrant) {
         [ {"action":"publish","to":"reader","op":"sample","payload":"data"} ] @on.message
         [ {"action":"none"} ] @on.stop
     )";
-    channel.send({{"kind", "welcome"}, {"id", "producer"}, {"directory", base.string()}, {"source", source},
+    const auto image = compileHubCode(source);
+    Fd writeCode(createPayload(image.size()));
+    const auto codeMeta = writePayload(writeCode.get(), image, 1);
+    Fd code(sealPayload(writeCode.get(), codeMeta));
+    channel.send({{"kind", "welcome"}, {"id", "producer"}, {"directory", base.string()},
                   {"input", Json::object()}, {"participant", id}, {"generation", slot->generation.load()}},
                  {file.get(), broker.participantEventFd(id)});
+    channel.send({{"kind", "code"}, {"metadata", codeMeta}}, {code.get()});
     ASSERT_EQ(receive().at("kind"), "ready");
     for (unsigned i = 1; i <= 5; ++i) {
         r::MailboxDescriptor d;

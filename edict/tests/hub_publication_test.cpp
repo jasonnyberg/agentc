@@ -265,5 +265,116 @@ TEST_F(HubPublicationTest, ReaderQuotaRestoredAfterDetach) {
     grants->detach(8);
     EXPECT_NE(reserve(10), nullptr);
 }
+TEST_F(HubPublicationTest, FanoutReadersPinOneBackingAndReleaseIndependently) {
+    const auto layer = grants->leaseStream();
+    root1::MailboxDescriptor descriptor;
+    ASSERT_TRUE(encodeMessage(descriptor, 42, "producer", "sample", "", false));
+    descriptor.correlationId = 1;
+    auto* stage = grants->reserve(7,
+        std::vector<HubPublications::RecipientSpec>{{8, "printer"}, {9, "aggregator"}},
+        6 * 2048, descriptor, layer);
+    ASSERT_NE(stage, nullptr);
+    const auto metadata = writePayload(stage->backing.get(), "shared", 2048);
+    ASSERT_NE(grants->publish(7, layer, 1, metadata), nullptr);
+
+    const auto* printer = grants->acquire(8, layer, 1, 7);
+    ASSERT_NE(printer, nullptr);
+    EXPECT_TRUE(broker.lookupPublication(layer)); // aggregator offer remains independently available
+    const auto* aggregate = grants->acquire(9, layer, 1, 7);
+    ASSERT_NE(aggregate, nullptr);
+    EXPECT_FALSE(broker.lookupPublication(layer));
+    EXPECT_EQ(grants->pinned(8, layer, 1).metadata.at("ino"), metadata.at("ino"));
+    EXPECT_EQ(grants->pinned(9, layer, 1).metadata.at("ino"), metadata.at("ino"));
+
+    Fd printerFd(dup(printer->backing.get()));
+    Fd aggregateFd(dup(aggregate->backing.get()));
+    ASSERT_GE(printerFd.get(), 0);
+    ASSERT_GE(aggregateFd.get(), 0);
+    struct stat printerStat{}, aggregateStat{};
+    ASSERT_EQ(fstat(printerFd.get(), &printerStat), 0);
+    ASSERT_EQ(fstat(aggregateFd.get(), &aggregateStat), 0);
+    EXPECT_EQ(printerStat.st_dev, aggregateStat.st_dev);
+    EXPECT_EQ(printerStat.st_ino, aggregateStat.st_ino);
+    PayloadView printerView(printerFd.get(), metadata);
+    PayloadView aggregateView(aggregateFd.get(), metadata);
+    EXPECT_EQ(printerView.slice(0, 6), "shared");
+    EXPECT_EQ(aggregateView.slice(0, 6), "shared");
+
+    grants->release(8, layer, 1);
+    EXPECT_THROW(grants->pinned(8, layer, 1), std::runtime_error);
+    EXPECT_NO_THROW(grants->pinned(9, layer, 1));
+    EXPECT_EQ(aggregateView.slice(0, 6), "shared");
+    EXPECT_EQ(grants->detach(8), 0u);
+    EXPECT_EQ(grants->detach(9), 1u);
+    EXPECT_TRUE(grants->catalog().empty());
+}
+
+TEST_F(HubPublicationTest, FanoutRejectsDuplicateRecipientsAndKeepsReaderQuotaIndependent) {
+    const auto layer = grants->leaseStream();
+    root1::MailboxDescriptor descriptor;
+    ASSERT_TRUE(encodeMessage(descriptor, 42, "producer", "sample", "", false));
+    descriptor.correlationId = 1;
+    EXPECT_THROW(grants->reserve(7,
+        std::vector<HubPublications::RecipientSpec>{{8, "printer"}, {8, "aggregator"}},
+        16384, descriptor, layer), std::invalid_argument);
+    for (uint64_t version = 1; version <= 8; ++version) {
+        root1::MailboxDescriptor next;
+        ASSERT_TRUE(encodeMessage(next, 42, "producer", "sample", "", false));
+        next.correlationId = version;
+        auto* stage = grants->reserve(7,
+            std::vector<HubPublications::RecipientSpec>{{8, "printer"}, {9, "aggregator"}},
+            16384, next, layer);
+        ASSERT_NE(stage, nullptr);
+        const auto metadata = writePayload(stage->backing.get(), "held", 4096);
+        grants->publish(7, layer, version, metadata);
+        ASSERT_NE(grants->acquire(8, layer, version, 7), nullptr);
+        ASSERT_NE(grants->acquire(9, layer, version, 7), nullptr);
+    }
+    root1::MailboxDescriptor blocked;
+    ASSERT_TRUE(encodeMessage(blocked, 42, "producer", "sample", "", false));
+    blocked.correlationId = 9;
+    EXPECT_EQ(grants->reserve(7,
+        std::vector<HubPublications::RecipientSpec>{{8, "printer"}, {9, "aggregator"}},
+        16384, blocked, layer), nullptr);
+    EXPECT_EQ(grants->detach(8), 8u);
+    auto* next = grants->reserve(7,
+        std::vector<HubPublications::RecipientSpec>{{8, "printer"}, {9, "aggregator"}},
+        16384, blocked, layer);
+    EXPECT_EQ(next, nullptr); // aggregator's independent eight-pin quota remains full
+}
+
+TEST_F(HubPublicationTest, FanoutReplacementWithdrawsOnlyUnpinnedOldTargets) {
+    const auto layer = grants->leaseStream();
+    root1::MailboxDescriptor firstDescriptor;
+    ASSERT_TRUE(encodeMessage(firstDescriptor, 42, "producer", "sample", "", false));
+    firstDescriptor.correlationId = 1;
+    auto* first = grants->reserve(7,
+        std::vector<HubPublications::RecipientSpec>{{8, "printer"}, {9, "aggregator"}},
+        16384, firstDescriptor, layer);
+    ASSERT_NE(first, nullptr);
+    auto firstMetadata = writePayload(first->backing.get(), "old!", 4096);
+    grants->publish(7, layer, 1, firstMetadata);
+    ASSERT_NE(grants->acquire(8, layer, 1, 7), nullptr);
+
+    root1::MailboxDescriptor secondDescriptor;
+    ASSERT_TRUE(encodeMessage(secondDescriptor, 42, "producer", "sample", "", false));
+    secondDescriptor.correlationId = 2;
+    auto* second = grants->reserve(7,
+        std::vector<HubPublications::RecipientSpec>{{8, "printer"}, {9, "aggregator"}},
+        16384, secondDescriptor, layer);
+    ASSERT_NE(second, nullptr);
+    auto secondMetadata = writePayload(second->backing.get(), "new!", 4096);
+    grants->publish(7, layer, 2, secondMetadata);
+
+    EXPECT_NO_THROW(grants->pinned(8, layer, 1));
+    EXPECT_FALSE(grants->acquire(9, layer, 1, 7));
+    const auto* newPin = grants->acquire(9, layer, 2, 7);
+    ASSERT_NE(newPin, nullptr);
+    EXPECT_EQ(newPin->metadata.at("ino"), secondMetadata.at("ino"));
+    grants->release(8, layer, 1);
+    EXPECT_NO_THROW(grants->pinned(9, layer, 2));
+    EXPECT_EQ(grants->catalog().at(std::to_string(layer)).at("version"), 2);
+}
+
 } // namespace
 } // namespace agentc::edict::hub

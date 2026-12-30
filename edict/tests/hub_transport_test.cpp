@@ -47,6 +47,25 @@ TEST(HubTransportTest, PublicationRequiresAValidHandleAndOneRight) {
     EXPECT_GE(right.get(), 0);
 }
 
+TEST(HubTransportTest, CodeRightIsRestrictedToBootstrapAndExactIncarnation) {
+    int pair[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);
+    Fd a(pair[0]), b(pair[1]), right;
+    Channel receiver{a.get(), 2, 7}, sender{b.get(), 2, 7};
+    sender.send({{"kind", "code"}}, {a.get()});
+    EXPECT_THROW(receiver.receive(&right), std::runtime_error);
+    sender.send({{"kind", "view"}}, {a.get()});
+    EXPECT_THROW(receiver.receiveCode(right), std::runtime_error);
+    sender.send({{"kind", "code"}});
+    EXPECT_THROW(receiver.receiveCode(right), std::runtime_error);
+    Channel{b.get(), 2, 8}.send({{"kind", "code"}}, {a.get()});
+    EXPECT_THROW(receiver.receiveCode(right), std::runtime_error);
+    EXPECT_EQ(right.get(), -1);
+    sender.send({{"kind", "code"}}, {a.get()});
+    EXPECT_EQ(receiver.receiveCode(right).at("kind"), "code");
+    EXPECT_GE(right.get(), 0);
+}
+
 TEST(HubTransportTest, GrantOrderIsIndependentAndRecoveryMustMatch) {
     GrantDecoder decoder(7);
     root1::MailboxDescriptor grant;

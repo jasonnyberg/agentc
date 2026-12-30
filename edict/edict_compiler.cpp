@@ -35,6 +35,10 @@ static bool edictTraceEnabled() {
 
 // Simple bytecode compiler implementation
 BytecodeBuffer EdictCompiler::compile(const std::string& source) {
+    return compile(source, nullptr);
+}
+
+BytecodeBuffer EdictCompiler::compile(const std::string& source, std::vector<std::string>* literals) {
     // std::cerr << "Compiling: " << source << std::endl;
     BytecodeBuffer buffer;
     
@@ -47,7 +51,7 @@ BytecodeBuffer EdictCompiler::compile(const std::string& source) {
     
     // Compile each term in the source
     while (currentToken.type != TOKEN_EOF) {
-        compileTerm();
+        compileTerm(literals);
     }
     
     return output;
@@ -283,12 +287,12 @@ void EdictCompiler::expect(const std::string& value) {
     nextToken();
 }
 
-void EdictCompiler::compileTerm() {
+void EdictCompiler::compileTerm(std::vector<std::string>* literals) {
     if (edictTraceEnabled()) {
         std::cout << "TOKEN: " << currentToken.value << " type=" << (int)currentToken.type << " space=" << currentToken.hadSpaceBefore << std::endl;
     }
     if (match(TOKEN_LITERAL)) {
-        compileLiteral();
+        compileLiteral(literals);
     } else if (match(TOKEN_STRING)) {
         // Double-quote prefix literal: push bare string, no dictionary lookup
         std::string s = currentToken.value.substr(1, currentToken.value.length() - 2);
@@ -438,9 +442,10 @@ void EdictCompiler::compileJSONValue() {
     }
 }
 
-void EdictCompiler::compileLiteral() {
+void EdictCompiler::compileLiteral(std::vector<std::string>* literals) {
     // Extract the literal content (without delimiters)
     std::string literal = currentToken.value.substr(1, currentToken.value.length() - 2);
+    if (literals) literals->push_back(literal);
     
     // Emit the literal
     emitLiteral(literal);

@@ -246,6 +246,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             ${CMAKE_CURRENT_SOURCE_DIR}/../demo/hub/benchmark.py --binary $<TARGET_FILE:edict>
             --runs 1 --messages 16 --batches 2 --idle 0.05)
         set_tests_properties(hub_benchmark_smoke PROPERTIES TIMEOUT 90)
+        add_test(NAME hub_fanout_smoke COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/../demo/hub/fanout.py --binary $<TARGET_FILE:edict>)
+        set_tests_properties(hub_fanout_smoke PROPERTIES TIMEOUT 30)
     endif()
 endif()
 

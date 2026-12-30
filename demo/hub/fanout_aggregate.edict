@@ -1,0 +1,22 @@
+# Hold the immutable mapping until the printer has consumed and released it.
+{"pass":"yes"} overlay.new! @passes
+{"0":"1","1":"2"} overlay.new! @successor
+"0" @workspace.count
+[ passes swap overlay.has! test &
+    successor workspace.count overlay.get! @next
+    workspace < next /@count > /
+  | "" / ] @word.count_pass
+[ {"action":"none"} ] @on.start
+[ workspace < event.view /@view > /
+  {"action":"slice","offset":"0"} @out
+  event.view @out.view event.size @out.length out ] @on.publication
+[ event.payload from_json! @sample
+  sample.left word.count_pass!
+  sample.right word.count_pass!
+  {"action":"send","to":"printer","op":"holding"} ] @on.slice
+[ workspace < event.payload /@printed > /
+  {"action":"release"} @out workspace.view @out.view out ] @on.message
+[ {"action":"complete"} @out
+  workspace.printed "|passes:" concat! workspace.count concat! @out.payload out ] @on.released
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop

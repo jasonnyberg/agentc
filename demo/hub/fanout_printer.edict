@@ -1,0 +1,18 @@
+# Wait for both the view and the aggregator's pin before printing.
+{"action":"none"} @nothing
+"" @workspace.view
+"" @workspace.allowed
+[ {"action":"slice","offset":"0"} @out
+  workspace.view @out.view workspace.size @out.length out ] @word.read
+[ workspace.allowed test & word.read! | nothing ] @word.allowed
+[ workspace.view test & word.allowed! | nothing ] @word.ready
+[ nothing ] @on.start
+[ workspace < event.view /@view event.size /@size > / word.ready! ] @on.publication
+[ workspace < "yes" /@allowed > / word.ready! ] @on.message
+[ event.payload from_json! @sample
+  workspace < sample.label /@label > /
+  {"action":"release"} @out event.view @out.view out ] @on.slice
+[ {"action":"send","to":"aggregate","op":"printed"} @out
+  workspace.label @out.payload out ] @on.released
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ nothing ] @on.stop

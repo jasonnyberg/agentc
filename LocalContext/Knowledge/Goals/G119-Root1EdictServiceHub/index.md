@@ -1,6 +1,6 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 7a memory follow-up verified; phase 7b next, 2026-12-30
+**Status**: COMPLETE — phase 7 verified, 2026-12-30
 
 ## Objective
 
@@ -27,12 +27,27 @@ AgentC/J3 is a secure application platform under development. A root Edict progr
 - [x] Phase 6d: root-authorized add/remove of pre-approved reader definitions while running, with durable operation-specific retries.
 - [x] Phase 7a: measure startup, idle behavior, p50/p99 latency, messaging throughput (messages/s), completed request/reply pairs/s, queue pressure, descriptors and pinned bytes across inline, mapped and slow-reader workloads.
 - [x] Phase 7a follow-up: bound transient VM memory while preserving intentional workspace retention. Repeat the isolated turn probe and long RPC run before transport tuning.
-- [ ] Phase 7b: share validated common code across service processes while retaining different private bindings. Adapt scheduler integration only if required.
-- [ ] Phase 7c: synthetic producer, printer and aggregate service consume one immutable version with independent reader lag measurements.
+- [x] Phase 7b: share validated common code across service processes while retaining different private bindings. Adapt scheduler integration only if required.
+- [x] Phase 7c: synthetic producer, printer and aggregate service consume one immutable version with independent reader lag measurements.
+
+## Summary
+
+G119 delivers root-managed Edict workers with explicit IPC and publication grants, private state, restart fencing, benchmark coverage, shared compiled code and managed same-version fan-out. Fan-out does not add durable publication backing, multi-target replacement streams, or multi-target independent client admission.
 
 ## Progress
 
 ### 2026-12-30
+
+#### Phase 7c — same-version managed fan-out
+
+- [Fan-out fixture](../../../../demo/hub/README.md#same-version-publication-fan-out-linux): one producer publishes one sealed backing to two explicitly authorized managed services. Printer and aggregator map the same version, device/inode and extent, then release separately. The aggregator keeps its pin until after the printer releases. A partial grant is denied before either recipient gets data.
+- The Release run returned `sample|passes:2` from one 47-byte publication. Supervisor trace lag from publish to map/release was 2.473/27.098 ms for the printer and 2.559/34.198 ms for the aggregator in one controlled run; these are ordering evidence, not throughput targets.
+- Native publication tests passed 13/13. `hub_fanout_smoke` passed 20 Release repetitions, including partial authorization denial. Full development and Release CTest suites passed 11/11 each.
+
+#### Phase 7b — shared compiled code and private bindings
+
+- The supervisor compiles each trusted entry into one sealed memfd, reused on replacement. Managed bootstrap transfers it separately from inbox and seed. Children validate access mode, seals, backing identity, extent, content checksum and bounded image sections, then execute entry bytes and matching handler/helper literals directly from the read-only mapping. Seed-derived code without an exact match is compiled privately, as are the per-VM bindings and activation frames. No scheduler change or durable bytecode format.
+- `HubProcessTest.SameEntryKeepsPrivateBindingsAcrossRequests` verifies four distinct PIDs and equal code backing identity for each same-entry pair, distinct identities across entries, and independently retained echo prefixes and `1, 2` counters. Focused cases reject malformed images and wrong-incarnation grants, exercise seed-derived fallback, and reclaim per-turn storage while borrowing mapped code. Six focused cases passed 12 repetitions each; development CTest 10/10 and Release benchmark smoke passed. The isolated 1,000-turn Release probe held 303 values and 291 items and reclaimed both at teardown.
 
 #### Phase 7a — worker memory follow-up
 

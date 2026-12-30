@@ -35,6 +35,8 @@ struct Channel {
     void send(Json packet, const std::vector<int>& rights = {}) const;
     // Service pump opts in to exactly one FD on stage/view frames only.
     Json receive(Fd* grant = nullptr) const;
+    // Managed-worker bootstrap only; not accepted by the service pump.
+    Json receiveCode(Fd& code) const;
 };
 
 // The two exceptional frames are HELLO (no epoch yet) and WELCOME (two rights).

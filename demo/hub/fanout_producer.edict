@@ -1,0 +1,7 @@
+[
+    [{"action":"publish","targets":["printer","aggregate"],"op":"sample"}] from_json! @out
+    [{"label":"sample","left":"pass","right":"pass"}] @out.payload
+    out
+] @on.start
+[ {"action":"fail"} @out event.payload @out.payload out ] @on.error
+[ {"action":"none"} ] @on.stop

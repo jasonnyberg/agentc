@@ -86,6 +86,7 @@ public:
     
     // Compile source code to bytecode
     BytecodeBuffer compile(const std::string& source);
+    BytecodeBuffer compile(const std::string& source, std::vector<std::string>* literals);
     
 private:
     Tokenizer tokenizer;
@@ -100,8 +101,8 @@ private:
     void expect(const std::string& value);
     
     // Compilation methods
-    void compileTerm();
-    void compileLiteral();
+    void compileTerm(std::vector<std::string>* literals);
+    void compileLiteral(std::vector<std::string>* literals);
     void compileIdentifier();
     void compileSpeculateBlock();
     void compileOperator(const std::string& op);

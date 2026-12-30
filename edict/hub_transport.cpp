@@ -51,7 +51,7 @@ void Channel::send(Json packet, const std::vector<int>& rights) const {
 }
 
 namespace {
-Json receiveFrame(int fd, Fd* mapping, Fd* bell, Fd* grant) {
+Json receiveFrame(int fd, Fd* mapping, Fd* bell, Fd* grant, bool codeOnly = false) {
     std::vector<int> rights;
     const auto body = root1::receivePacket(fd, rights);
     if (grant) grant->reset();
@@ -75,8 +75,10 @@ Json receiveFrame(int fd, Fd* mapping, Fd* bell, Fd* grant) {
         !packet.at("incarnation").is_number_unsigned() ||
         (packet.contains("request") && !packet.at("request").is_number_unsigned()))
         throw std::runtime_error("invalid hub frame");
-    const bool needsFd = packet.at("kind") == "stage" || packet.at("kind") == "view";
-    if (needsFd != (grant && grant->get() >= 0)) throw std::runtime_error("invalid publication grant");
+    const auto& kind = packet.at("kind");
+    if ((kind == "code") != codeOnly) throw std::runtime_error("unexpected hub code frame");
+    const bool needsFd = codeOnly || kind == "stage" || kind == "view";
+    if (needsFd != (grant && grant->get() >= 0)) throw std::runtime_error("invalid hub descriptor grant");
     return packet;
 }
 } // namespace
@@ -89,6 +91,16 @@ Json Channel::receive(Fd* grant) const {
     auto packet = receiveFrame(fd, nullptr, nullptr, grant);
     if (packet.at("epoch") != epoch || packet.at("incarnation") != incarnation)
         throw std::runtime_error("stale hub frame");
+    return packet;
+}
+
+Json Channel::receiveCode(Fd& code) const {
+    code.reset();
+    Fd incoming;
+    auto packet = receiveFrame(fd, nullptr, nullptr, &incoming, true);
+    if (packet.at("epoch") != epoch || packet.at("incarnation") != incarnation)
+        throw std::runtime_error("stale hub code frame");
+    code.reset(incoming.release());
     return packet;
 }
 

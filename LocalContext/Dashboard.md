@@ -5,7 +5,7 @@
 
 ## Current Focus
 
-**Active**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — [phase 7a memory follow-up](../demo/hub/README.md#worker-memory-check) verified. Next: phase 7b shared code with private bindings. [Directory proposal](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md). The 2026-11 notes below are historical.
+**Complete**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — phase 7 delivered performance baselines, shared read-only code with private bindings, and verified same-version fan-out. G075 remains deferred. The 2026-11 notes below are historical.
 
 **Scope**: AgentC/J3 is platform-only. Keep downstream applications, backend integrations, adapters and their plans in their own projects. Use synthetic fixtures for platform validation.
 
@@ -18,8 +18,7 @@ The **installable-platform packaging track** is wired into the committed top-lev
 
 ## Incomplete Goals — Priority Order
 
-1. [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — **ACTIVE**.
-2. 🔗[G075 — Speculative Edict Native Architectures](./Knowledge/Goals/G075-SpeculativeEdictArchitectures/index.md) — **DEFERRED**; long-arc ToT/MCTS/ReAct-style native speculation after a concrete demonstration need appears.
+1. 🔗[G075 — Speculative Edict Native Architectures](./Knowledge/Goals/G075-SpeculativeEdictArchitectures/index.md) — **DEFERRED**; long-arc ToT/MCTS/ReAct-style native speculation after a concrete demonstration need appears.
 
 ### Blocked
 No active blockers. Core TinyCC substrate goals G112-G116 are complete; G118 code-quality consolidation is complete.
@@ -45,7 +44,7 @@ No active blockers. Core TinyCC substrate goals G112-G116 are complete; G118 cod
 - **Validation baseline from latest implementation pass**: TinyCC focused coverage now passes `TccRuntimeTest.*` 12/12, including compile error, missing entry symbol, unauthorized symbol relocation failure, helper-exec isolation success, runtime failure, timeout, cancellation, crash containment, and Edict builtin surface coverage. Full `./build/edict/edict_tests` passes 210/210, and a separate `build-no-tcc` configuration still builds `edict_tests` with `AGENTC_ENABLE_TCC=OFF`.
 - **Installable-platform packaging track (B8 done 2026-11-07; `cmake/` and `packaging/` still uncommitted)**: `AGENTC_INSTALL` option (ON by default) registers `install()` rules for the public native surface (`reflect`, `listree`, `cartographer`, `kanren`, `agentc_treesitter`, `libedict` + headers + TCC worker helper binaries), generates an `agentc.pc` pkg-config file from `cmake/agentc.pc.in`, and adds CPack RPM packaging via `packaging/agentc-devel.spec` (`cmake --build build --target package` → `agentc-devel-0.1.0-1.<arch>.rpm`, requires libtree-sitter >= 0.20 + libffi). Purpose: downstream consumers build against an installable `agentc-devel` package instead of a source checkout. `CMakeLists.txt` references `cmake/agentc.pc.in`, so a fresh clone cannot configure until `cmake/` and `packaging/` are committed. Known gap (discrepancies B8): `agentc_extensions`, `agent_runtime`, `cpp-agent` and cartographer CLIs have no `install()` rules, so `edict.sh`/pi tools remain build-tree-only.
 - **Documentation direction**: README targets potential users with AgentC's unique value, applications, runnable patterns, maturity expectations, and roadmap. 🔗[WP — LLM's Guide to Edict and the VM](./Knowledge/WorkProducts/WP-LlmsGuideToEdictVm-2026-05-10/index.md) and 🔗[Edict Language Reference](./Knowledge/WorkProducts/edict_language_reference.md) remain the key LLM-facing deep references. 🔗[WP — AgentC Architectural Vision & Intern Concurrency Model](./Knowledge/WorkProducts/WP-AgentCArchitecturalVisionInternConcurrency-2026-06-21.md) is the authoritative roadmap reference.
-- **Incomplete backlog priority**: G119 → G075 (deferred).
+- **Incomplete backlog priority**: G075 (deferred); G119 is complete and retired from the active queue.
 
 - **Docs audit (2026-10-23, commit 61273b8)**: `notes/code_surface.md`, `notes/doc_claims.md`, `notes/discrepancies.md` compared docs to code. All section-A doc fixes (README prerequisites/repo map/env table/slash aliases, pi SKILL transport, C ABI streaming, JSON contract reserved keys, extensions README) are applied. Code-side findings in `notes/discrepancies.md` section B: B1, B2, B3, B4, B6, B7, B8 resolved 2026-11-07 (uncommitted); only B5 (low priority, pi de-emphasized: `pi_integration/lib/agentc.ts` throws in readline handler on `Error:` replies) remains open.
 - **Latest verification (2026-11-07)**: `./build/edict/edict_tests` 210/210 passed. Other suites not re-run.
@@ -54,9 +53,9 @@ No active blockers. Core TinyCC substrate goals G112-G116 are complete; G118 cod
 
 **Project**: AgentC/J3 is an internal-alpha persistent cognition runtime. Edict is the authoritative agent control plane over a C++ persistence/transport/concurrency substrate.
 
-**Current State**: G119 phase 7a memory follow-up verified. Worker PSS stayed near 13 MiB over 6,000 RPC pairs; 1,000 isolated VM turns showed no live-slot growth. Development CTest 10/10, 130 focused Edict tests, 73 allocator/Root1 tests and Release benchmark smoke passed (local TinyCC on, install off).
+**Current State**: G119 is complete. Same-entry workers use one sealed compiled image and maintain private bindings. [The fan-out fixture](../demo/hub/README.md#same-version-publication-fan-out-linux) verified one immutable version, independent reader lag and per-route grants; it passed 20 Release repetitions. Full development and Release CTest suites each passed 11/11. [Phase 7a memory results](../demo/hub/README.md#worker-memory-check) remain the Release baseline.
 
-**Next Action**: [G119 phase 7b](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — share validated common code across service processes while keeping bindings private. Recheck turn storage and retained state before fan-out work.
+**Next Action**: No active G119 work. Keep G075 deferred until a concrete speculative execution demonstration calls for it.
 
 **Key Context**:
 - `demo/hub/membership.edict` demonstrates root-only add/remove with topology-scoped receipts. Version 2 catalogs retain reader changes, not sessions. Wait for `reader_committed` rather than `listening` for a change. See `demo/hub/README.md`.
@@ -75,8 +74,7 @@ None.
 
 ## Knowledge Inventory
 
-### Goals — incomplete priority view (2)
-- [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — active.
+### Goals — incomplete priority view (1)
 - 🔗[G075 — Speculative Edict Native Architectures](./Knowledge/Goals/G075-SpeculativeEdictArchitectures/index.md) — deferred speculative reasoning architecture (ToT/MCTS/ReAct).
 
 ### WorkProducts — active references (25)
@@ -129,6 +127,9 @@ None.
 See 🔗[Timeline.md](./Timeline.md) for project history.
 
 ## Session Compliance
+- [x] Closed G119 phase 7 with managed fan-out, lag measurements, partial-grant denial and development/Release CTest verification.
+- [x] Verified phase 7b sealed compiled images, private bindings, invalid bootstrap rejection and turn-storage reclamation.
+- [x] Recorded the first phase 7b slice: supervisor source snapshots, cross-process private-binding test and repeated turn-storage verification.
 - [x] Purged downstream application plans and dependencies; recorded platform-only scope, phase 7a benchmark results and memory follow-up.
 - [x] Recorded whole-service backpressure checks, repeated validation and the phase 7 measurement boundary.
 - [x] Recorded G119 phase 6d live membership, restart, receipt integrity and the next backpressure test.

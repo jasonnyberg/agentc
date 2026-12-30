@@ -1,5 +1,6 @@
 // This file is part of AgentC. SPDX-License-Identifier: LGPL-3.0-or-later
 #include "edict/hub_program.h"
+#include "edict/hub_payload.h"
 #include "listree/listree.h"
 
 #include <gtest/gtest.h>
@@ -103,6 +104,65 @@ json liveStorage() {
             {"blob_bytes", BlobAllocator::getAllocator().getBlobStats().usedBytes}};
 }
 
+std::shared_ptr<const HubCode> imageFromBytes(std::string_view bytes) {
+    Fd writer(createPayload(bytes.size()));
+    auto metadata = writePayload(writer.get(), bytes, 1);
+    Fd reader(sealPayload(writer.get(), metadata));
+    return std::make_shared<HubCode>(reader.get(), metadata);
+}
+
+TEST(HubProgramTest, RejectsMalformedCompiledImageBeforeExecution) {
+    auto good = compileHubCode(R"([{"action":"none"}] @on.start)");
+    ASSERT_TRUE(imageFromBytes(good));
+    EXPECT_THROW(imageFromBytes("not an image"), std::runtime_error);
+    good.pop_back();
+    EXPECT_THROW(imageFromBytes(good), std::runtime_error);
+    Fd writer(createPayload(good.size()));
+    const auto metadata = writePayload(writer.get(), good, 1);
+    EXPECT_THROW(HubCode(writer.get(), metadata), std::runtime_error);
+}
+
+TEST(HubProgramTest, CompilesPrivateWordNotPresentInSharedImage) {
+    auto image = imageFromBytes(compileHubCode(R"(
+        [ {"action":"complete"} @out word.value! @out.payload out ] @on.start
+        "'" seed.label concat! @word.value
+    )"));
+    HubProgram one(image, {{"label", "left"}}), two(image, {{"label", "right"}});
+    EXPECT_EQ(one.sharedWordCount(), 1u);
+    EXPECT_EQ(two.sharedWordCount(), 1u);
+    EXPECT_EQ(one.turn({{"kind", "start"}}).at("payload"), "left");
+    EXPECT_EQ(two.turn({{"kind", "start"}}).at("payload"), "right");
+}
+
+TEST(HubProgramTest, FanoutFixtureCoordinatesReadersInEitherArrivalOrder) {
+    const auto load = [](const char* name) { return imageFromBytes(compileHubCode(demo(name))); };
+    const auto seed = json::object();
+    HubProgram producer(load("fanout_producer.edict"), seed);
+    const auto publication = producer.turn({{"kind", "start"}});
+    EXPECT_EQ(publication.at("action"), "publish");
+    EXPECT_EQ(publication.at("targets"), json::array({"printer", "aggregate"}));
+    const auto payload = publication.at("payload").get<std::string>();
+    const auto view = json{{"kind", "publication"}, {"view", "1"}, {"size", std::to_string(payload.size())}};
+    const auto slice = json{{"kind", "slice"}, {"view", "1"}, {"payload", payload}};
+    for (bool viewFirst : {false, true}) {
+        SCOPED_TRACE(viewFirst);
+        HubProgram printer(load("fanout_printer.edict"), seed);
+        HubProgram aggregate(load("fanout_aggregate.edict"), seed);
+        EXPECT_EQ(aggregate.turn(view).at("action"), "slice");
+        const auto hold = aggregate.turn(slice);
+        EXPECT_EQ(hold.at("to"), "printer");
+        const auto permission = json{{"kind", "message"}, {"op", hold.at("op")}};
+        EXPECT_EQ(printer.turn(viewFirst ? view : permission).at("action"), "none");
+        EXPECT_EQ(printer.turn(viewFirst ? permission : view).at("action"), "slice");
+        EXPECT_EQ(printer.turn(slice).at("action"), "release");
+        const auto printed = printer.turn({{"kind", "released"}, {"view", "1"}});
+        EXPECT_EQ(printed.at("to"), "aggregate");
+        EXPECT_EQ(printed.at("payload"), "sample");
+        EXPECT_EQ(aggregate.turn({{"kind", "message"}, {"payload", printed.at("payload")}}).at("action"), "release");
+        EXPECT_EQ(aggregate.turn({{"kind", "released"}, {"view", "1"}}).at("payload"), "sample|passes:2");
+    }
+}
+
 TEST(HubProgramTest, ReclaimsTurnStorageAndReplacedWorkspaceValues) {
     const auto initial = liveStorage();
     {
@@ -114,8 +174,12 @@ TEST(HubProgramTest, ReclaimsTurnStorageAndReplacedWorkspaceValues) {
               result ] @on.message
         )";
         const std::string seed(256, 's');
-        HubProgram first(source, {{"text", seed}});
-        HubProgram second(source, {{"text", seed}});
+        auto image = imageFromBytes(compileHubCode(source));
+        HubProgram first(image, {{"text", seed}});
+        HubProgram second(image, {{"text", seed}});
+        image.reset(); // VM-owned views must remain valid with all FDs closed.
+        ASSERT_EQ(first.sharedWordCount(), 1u);
+        ASSERT_EQ(second.sharedWordCount(), 1u);
         auto send = [](HubProgram& service, const std::string& bytes) {
             return service.turn({{"kind", "message"}, {"payload", bytes}, {"nested", json::array({bytes, "ok"})}}).at("payload");
         };
