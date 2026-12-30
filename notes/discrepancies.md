@@ -9,12 +9,8 @@ A1. README.md:150-152 (Prerequisites) says "CMake 3.16+".
   Code: top-level `CMakeLists.txt:1` and every subdir except cpp-agent use `cmake_minimum_required(VERSION 3.10)`; only `cpp-agent/CMakeLists.txt:1` requires 3.16. Since cpp-agent is a default subdir (`CMakeLists.txt:100`), 3.16 is effectively needed for a full build, but the top-level declares 3.10.
   Fix: keep README at 3.16 but note it is driven by cpp-agent; or raise the top-level minimum to 3.16 so the declaration matches (preferred, tiny change).
 
-A2. README.md:517 (Repository Map) lists `markethub/` "Market-data hub consumer module"; README.md:482 (roadmap G117) and :409 (baseline `markethub_tests` 12/12) imply it is in-repo. LocalContext/Dashboard.md:39,48 says it was extracted to ~/brokerage-provider.
-  Code: no `markethub/` directory (`ls`, `git ls-files | grep ^markethub` = 0), no markethub target in any CMakeLists.txt.
-  Fix: delete the repository-map line; remove `markethub_tests` from the baseline list; reword G117 as "extracted to external repo".
-
-A3. README.md:409 test baseline "verified 2026-07-07" (edict_tests 210, reflect 55, listree 83, cartographer 52, kanren 14, treesitter 28, markethub 12, cpp_agent 56).
-  Code: could not be re-run here; the markethub entry is certainly stale (A2); dates predate Dashboard (2026-09-20). Fix: re-run ctest, update counts and date, drop markethub.
+A3. README.md:409 test baseline "verified 2026-07-07" (edict_tests 210, reflect 55, listree 83, cartographer 52, kanren 14, treesitter 28, cpp_agent 56).
+  Code: could not be re-run here; dates predate Dashboard (2026-09-20). Fix: re-run ctest, update counts and date.
 
 A4. README.md:213-216 says provider REPL slash commands are `/context` and `/reset`.
   Code: `cpp-agent/edict/modules/llm.edict:17,109-125` also accepts `/clear` (alias of /reset) and `/inspect` (alias of /context). Dashboard.md:26 is correct.

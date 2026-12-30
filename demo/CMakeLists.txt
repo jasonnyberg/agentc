@@ -21,6 +21,9 @@ target_link_libraries(demo_kanren_reasoning kanren listree pthread)
 add_executable(demo_kanren_edict demo_kanren_edict.cpp)
 target_link_libraries(demo_kanren_edict libedict cartographer kanren pthread)
 
+add_executable(hub_turn_memory EXCLUDE_FROM_ALL hub/turn_memory.cpp)
+target_link_libraries(hub_turn_memory PRIVATE edict_hub)
+
 add_executable(demo_rewrite_runtime demo_rewrite_runtime.cpp)
 target_link_libraries(demo_rewrite_runtime libedict cartographer pthread)
 

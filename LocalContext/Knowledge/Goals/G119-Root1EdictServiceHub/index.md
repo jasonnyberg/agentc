@@ -1,10 +1,10 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 6d and whole-service backpressure verified; phase 7 measurements next, 2026-12-30
+**Status**: ACTIVE — phase 7a baseline recorded; worker memory retention needs investigation, 2026-12-30
 
 ## Objective
 
-AgentC/J3 is a secure application platform under development. A root Edict program starts independent long-lived worker processes and authorizes their communication through one native Root1 authority. This is generic infrastructure before G117, not a market-data service.
+AgentC/J3 is a secure application platform under development. A root Edict program starts independent long-lived worker processes and authorizes their communication through one native Root1 authority. This goal covers only reusable platform infrastructure and synthetic workloads.
 
 **Development context:** When handing off work, state which protection the change provides: private state, explicit grants, or safe recovery. Use supervisor and worker process terminology. Failure tests operate only on test-owned processes and disposable directories. The current cooperative same-user design does not isolate hostile code.
 
@@ -25,13 +25,20 @@ AgentC/J3 is a secure application platform under development. A root Edict progr
 - [x] Phase 6c: restart the supervisor with a worker still active, reject stale grants and retry a committed topology installation after a lost acknowledgment.
 - [x] Phase 6d: explicitly admitted independent read-only attachment, status, deregistration and reconnect.
 - [x] Phase 6d: root-authorized add/remove of pre-approved reader definitions while running, with durable operation-specific retries.
-- [ ] Phase 7: measure startup, idle behavior, p50/p99 latency, throughput, queue pressure, descriptors and pinned bytes across inline, mapped and slow-reader workloads. Optimize only measured bottlenecks.
-- [ ] Phase 7: share validated common code across service processes while retaining different private bindings. Adapt scheduler integration only if required.
-- [ ] Phase 7: synthetic producer, printer and aggregate service consume one immutable version with independent reader lag measurements before G117 integration.
+- [x] Phase 7a: measure startup, idle behavior, p50/p99 latency, messaging throughput (messages/s), completed request/reply pairs/s, queue pressure, descriptors and pinned bytes across inline, mapped and slow-reader workloads.
+- [ ] Phase 7a follow-up: bound transient VM memory while preserving intentional workspace retention. Repeat the isolated turn probe and long RPC run before transport tuning.
+- [ ] Phase 7b: share validated common code across service processes while retaining different private bindings. Adapt scheduler integration only if required.
+- [ ] Phase 7c: synthetic producer, printer and aggregate service consume one immutable version with independent reader lag measurements.
 
 ## Progress
 
 ### 2026-12-30
+
+#### Phase 7a — platform measurements
+
+- [Release baseline and reproduction](../../../../demo/hub/baseline-7a.md) · [per-trial data](../../../../demo/hub/baseline-7a.json). Three runs per workload. Relay 295.45 messages/s, eight-worker ring 1,376.00 messages/s aggregate, echo 178.60 pairs/s (5.538 ms p50, 7.948 ms p99). Mapped batches 17.64 MiB/s, slow reader 2.24 MiB/s. No inline checkpoints or net FD growth. Idle task scheduling is measured as a wakeup proxy.
+- The 6,000-pair check showed worker PSS growing by about 66 KiB/pair. `hub_turn_memory` reproduced retained values in a single `HubProgram` without transport. Do not claim bounded memory. Isolate short-lived allocations and verify retained state before changing IPC.
+- 45 Root1 and 129 focused Edict tests passed. Development CTest 10/10 including `hub_benchmark_smoke`; Release smoke passed separately. App-specific goals, plans and dependencies are out of scope.
 
 #### Whole-service backpressure
 

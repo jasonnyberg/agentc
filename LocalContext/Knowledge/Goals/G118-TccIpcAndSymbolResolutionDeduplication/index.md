@@ -39,7 +39,7 @@ The G112–G116 sprint delivered the TCC runtime substrate quickly by copying pr
 - Refactoring `edict_worker_runtime.cpp` or `cartographer/service.cpp` to use the shared IPC header (separate cleanup, lower priority — those files predate TCC and have their own consumers).
 - Changing the TCC wire protocol or envelope schema.
 - Modifying the `agentc_tcc_worker_exec` binary boundary or process isolation model.
-- Touching `~/DeltaGUI`.
+- Modifying downstream applications.
 
 ## Acceptance Criteria
 

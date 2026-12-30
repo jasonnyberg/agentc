@@ -238,6 +238,17 @@ if(AGENTC_HAVE_TCC)
 endif()
 add_test(NAME edict_tests COMMAND edict_tests)
 
+# Exercise the actual trace consumer without turning machine speed into a gate.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME hub_benchmark_smoke COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/../demo/hub/benchmark.py --binary $<TARGET_FILE:edict>
+            --runs 1 --messages 16 --batches 2 --idle 0.05)
+        set_tests_properties(hub_benchmark_smoke PROPERTIES TIMEOUT 90)
+    endif()
+endif()
+
 add_executable(splice_test tests/splice_test.cpp)
 target_link_libraries(splice_test libedict cartographer kanren pthread)
 add_test(NAME splice_test COMMAND splice_test)

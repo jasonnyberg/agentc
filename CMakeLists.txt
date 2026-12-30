@@ -17,9 +17,8 @@ set(CMAKE_INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR};\$ORIGIN")
 # AGENTC_INSTALL: installable-platform mode. When ON, install() rules for the
 # public native libraries/headers (reflect, listree, cartographer, kanren,
 # agentc_treesitter, libedict) are registered so `cmake --install` / CPack RPM
-# can produce a package downstream consumers (DeltaGUI, brokerage-provider)
-# build against instead of a source checkout. Off by default so plain
-# in-tree development builds are unaffected.
+# can produce a package downstream consumers build against instead of a
+# source checkout. Disable for an in-tree development build without packaging.
 option(AGENTC_INSTALL "Register install() rules for the public AgentC platform surface" ON)
 
 include(FetchContent)

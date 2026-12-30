@@ -28,7 +28,7 @@ The conversation's most useful extension beyond raw compilation is using `dlopen
 ### 2026-06-23
 - `edict/tcc_runtime.cpp` now implements `allowLibrarySymbol`, `allowProcessSymbol`, and `clearAllowedSymbols` as an explicit allowlist cache.
 - The helper process re-resolves allowed symbols locally and registers them into each `TCCState` with `tcc_add_symbol`.
-- `edict/tests/tcc_test_adapter.cpp` provides a minimal AgentC-side `extern "C"` C++ adapter façade (`agentc_tcc_test_scale`, `agentc_tcc_test_provider_name`) to validate the bridge shape without touching `~/DeltaGUI`.
+- `edict/tests/tcc_test_adapter.cpp` provides a minimal AgentC-side `extern "C"` C++ adapter façade (`agentc_tcc_test_scale`, `agentc_tcc_test_provider_name`) to validate the bridge shape.
 - `TccRuntimeTest.CompileRunListSymbolsAndDropUsingLibraryAllowlist`, `IsolatedRunCollectsResultThroughWorkerExec`, and the Edict builtin test all validate the whitelisted library path.
 
 ### 2026-06-24

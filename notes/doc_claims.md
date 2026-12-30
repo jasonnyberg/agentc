@@ -141,7 +141,6 @@ Tier 2: LocalContext/ project-memory docs (219 .md files); per-file list:
 - [ ] LocalContext/Knowledge/Goals/G114-EdictTccSurfaceModuleWrappers/index.md (50)
 - [ ] LocalContext/Knowledge/Goals/G115-IsolatedTccMicroVmExecutionService/index.md (51)
 - [ ] LocalContext/Knowledge/Goals/G116-TccNativeSymbolCacheCAbiBridge/index.md (48)
-- [ ] LocalContext/Knowledge/Goals/G117-DeltaGuiBackendToolAdapterExploration/index.md (297)
 - [ ] LocalContext/Knowledge/Goals/G118-TccIpcAndSymbolResolutionDeduplication/index.md (240)
 - [ ] LocalContext/Knowledge/Procedures/AgentC_IPC_Bridge_Ops.md (19)
 - [ ] LocalContext/Knowledge/Procedures/AgentC_Socket_Ops.md (7)
@@ -228,7 +227,6 @@ Tier 2: LocalContext/ project-memory docs (219 .md files); per-file list:
 - [ ] LocalContext/Knowledge/WorkProducts/WP_G106_Root1SlabAdvertisementRegistry.md (83)
 - [ ] LocalContext/Knowledge/WorkProducts/WP_G107_ProcessIsolatedLaunchContract.md (253)
 - [ ] LocalContext/Knowledge/WorkProducts/WP_G112_TinyccNativeInteropPlan.md (240)
-- [ ] LocalContext/Knowledge/WorkProducts/WP_G117_MarketDataHubPhase0Inventory.md (90)
 - [ ] LocalContext/Knowledge/WorkProducts/WP_LMDB_SurfaceArea_Audit_2026-04-30.md (187)
 - [ ] LocalContext/Knowledge/WorkProducts/WP_NativeCppAgentCore_Audit.md (28)
 - [ ] LocalContext/Knowledge/WorkProducts/WP_SessionImagePersistencePlan_2026-05-01.md (257)
@@ -275,17 +273,16 @@ Current State (README.md:383-409)
 - [ ] :399 intern_run!, intern_start!, intern_sync!, intern_cancel!   - [ ] :400 thread/fork/fork-exec worker backends
 - [ ] :401 Root1 eventfd/epoll broker with mailbox descriptors, `await!`
 - [ ] :402 demos demo_composite_speculation_logic_ffi, demo_overlay_dictionary, demo_cognitive_core_validation (demo/ dir, demo/CMakeLists.txt)
-- [ ] :409 test baselines: edict_tests 210, reflect_tests 55, listree_tests 83, cartographer_tests 52, kanren_tests 14, treesitter_tests 28, markethub_tests 12, cpp_agent_tests 56 (verified 2026-07-07). (run ctest/gtest; markethub_tests: Dashboard says markethub was extracted to ~/brokerage-provider on 2026-08-17 -> likely STALE)
+- [ ] :409 test baselines: edict_tests 210, reflect_tests 55, listree_tests 83, cartographer_tests 52, kanren_tests 14, treesitter_tests 28, cpp_agent_tests 56 (verified 2026-07-07).
 Intern section (README.md:428-454)
 - [ ] :429 worker.edict / intern.edict modules exist; task envelope fields task_id, program, input, context, optional imports
 - [ ] :440-442 intern_run! freezes context/imports, snapshots input, fresh EdictVM, private workspace, returns envelope
 - [ ] :443-445 G107/G099/G093 features
 Roadmap (README.md:460-500)
-- [ ] :465 G093 overlay "7 VM opcodes"   - [ ] :481 G112-G116 TinyCC   - [ ] :482 `markethub/` module in repo (G117) — see Repository Map
+- [ ] :465 G093 overlay "7 VM opcodes"   - [ ] :481 G112-G116 TinyCC
 - [ ] :483 G118 dedup   - [ ] :487 G075 deferred
 Repository Map (README.md:509-519) — each directory should exist
 - [ ] edict/ cpp-agent/ cartographer/ kanren/ extensions/ core/ listree/ treesitter/ demo/ LocalContext/ — (tracked dirs found: all present)
-- [ ] markethub/ — README.md:517 claims it exists; NOT among git-tracked top-level dirs (ls-files: cartographer cmake? core cpp-agent demo edict extensions kanren listree pi_integration tests treesitter ...). Flag for verification.
 - [ ] not mentioned in README but present: tests/, pi_integration/, packaging/, cmake/, build-pkg/, build-no-tcc/, Testing/
 More Documentation links (README.md:526-529) — verify each target path exists:
 - [ ] LocalContext/Dashboard.md  - [ ] LocalContext/Knowledge/WorkProducts/edict_language_reference.md  - [ ] LocalContext/Knowledge/WorkProducts/WP-LlmsGuideToEdictVm-2026-05-10/index.md  - [ ] LocalContext/Knowledge/WorkProducts/WP-AgentCArchitecturalVisionInternConcurrency-2026-06-21.md
@@ -320,7 +317,6 @@ More Documentation links (README.md:526-529) — verify each target path exists:
 - [ ] :32 agentc_file_read!, agentc_file_write!, agentc_file_replace!, agentc_shell!, agentc_tools, agentc_direct_action! (read_file whitelist)
 - [ ] :33 Runtime::stream_request_json, agentc_call_stream!, agentc_stream_sync!, StreamManager
 - [ ] :36 overlay: 7 VM opcodes   - [ ] :38 TccRuntimeTest.* 12/12, edict_tests 210/210, build-no-tcc builds with AGENTC_ENABLE_TCC=OFF
-- [ ] :39,48 G117 lives in ~/brokerage-provider (markethub extracted); contradicts README.md:482,517,409 (markethub_tests 12/12, markethub/ dir)
 - [ ] :123-136 session-compliance claims (historical)
 
 ### B.6 LocalContext/Knowledge (index; full per-section claims by file)
@@ -338,4 +334,4 @@ More Documentation links (README.md:526-529) — verify each target path exists:
 - Tier 2 files other than those in B.5/B.6 are inventoried (section A) but their individual claims are indexed only at file/section level, not exhaustively enumerated (219 files, ~21k lines; mostly historical goal/plan docs).
 - demo_runner.sh / demo_live_llm.sh / demo_local_llm.sh / test_raw.sh not claim-extracted (scripts without doc comments).
 - No claim has been executed/verified in this task; this is the extraction step. Verification is for the downstream task.
-- Suspect-stale items spotted during extraction: markethub/ (README vs Dashboard), SKILL.md socket vs pipe contract, README test counts, README lacking /clear and /inspect.
+- Suspect-stale items spotted during extraction: SKILL.md socket vs pipe contract, README test counts, README lacking /clear and /inspect.

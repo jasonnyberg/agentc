@@ -431,7 +431,7 @@ Maturity notes:
 - This is an alpha research system, not a stable packaged product.
 - Examples are intended to run from a built checkout.
 - Provider availability depends on credentials and local model/runtime configuration.
-- Validation baseline (last verified 2026-07-07; counts not re-run since the market-data hub was extracted and may be stale — re-run `ctest`): `edict_tests` 210/210, `reflect_tests` 55/55, `listree_tests` 83/83, `cartographer_tests` 52/52, `kanren_tests` 14/14, `treesitter_tests` 28/28. `cpp_agent_tests` (56 tests) additionally requires a live local provider endpoint for its provider-loop suites.
+- Validation baseline (last verified 2026-07-07; historical counts may be stale — re-run `ctest`): `edict_tests` 210/210, `reflect_tests` 55/55, `listree_tests` 83/83, `cartographer_tests` 52/52, `kanren_tests` 14/14, `treesitter_tests` 28/28. `cpp_agent_tests` (56 tests) additionally requires a live local provider endpoint for its provider-loop suites.
 
 ---
 
@@ -504,11 +504,11 @@ The target architecture:
 - Root1 eventfd/epoll resource broker and micro-VM IPC design (G110).
 - Root1/worker primitive FFI and Edict intern surface migration (G111).
 - TinyCC native interop track (G112–G116): build probe, fixed-ABI runtime service, Edict `tcc` surface, isolated micro-VM execution, symbol-cache/C-ABI bridge with allowlists.
-- Market-data hub consumer module with DeltaGUI façade bridge (G117, Phases 0–3); since extracted to the external `~/brokerage-provider` repository and no longer part of this tree.
 - TCC IPC and symbol-resolution deduplication (G118).
 
 ### Remaining
 
+- **G119 — Root1 broker-driven Edict services** (active): [platform-only scope, measurements and next steps](LocalContext/Knowledge/Goals/G119-Root1EdictServiceHub/index.md).
 - **G075 — Speculative Edict Native Architectures** (deferred): ToT/MCTS/ReAct-style multi-branch
   speculation using slab snapshot/rollback. The prerequisite control-plane stability and worker
   isolation are now in place. Activate when a concrete multi-branch reasoning demonstration is

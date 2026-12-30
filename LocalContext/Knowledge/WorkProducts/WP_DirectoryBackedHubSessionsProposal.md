@@ -2,7 +2,6 @@
 
 **Status:** PROPOSED — architecture/contract only; no new runtime mechanism implemented.  
 **Date:** 2026-11-23  
-**Immediate consumer:** [G117 — AgentC / DeltaGUI Market Data Hub](../Goals/G117-DeltaGuiBackendToolAdapterExploration/index.md).  
 **Architecture:** [Layered mmap Micro-VM Architecture](../Concepts/LayeredMmapMicroVmArchitecture/index.md).
 
 ## 1. Review finding and naming
@@ -69,7 +68,7 @@ The exact filenames are proposed, not currently supported commands or formats. E
 ### One authority per field
 
 - `catalog.json` is the sole committed index of hub identity/epoch, application definitions and live-incarnation bindings, publication descriptors, approved mappings and lifecycle transitions. Referenced definition/publication files are immutable records, not independent competing registries.
-- Shared coordination cells contain the epoch-scoped mailbox counters, heartbeats and other explicitly declared live mutable state. Do not rewrite JSON for every message or quote.
+- Shared coordination cells contain the epoch-scoped mailbox counters, heartbeats and other explicitly declared live mutable state. Do not rewrite JSON for every message.
 - The held owner lock plus a matching control-endpoint handshake establishes live broker ownership. A PID field or old catalog entry alone does not prove a broker is alive.
 - Native broker tables are validated caches of this directory contract. They must not become a second undiscoverable source of membership/publication truth.
 - Raw fd numbers, mmap addresses, VM pointers, provider handles and secrets are never authoritative catalog fields.
@@ -130,7 +129,7 @@ Use the directory to discover the control endpoint and mapping descriptions, not
 
 Cross-process eventfd use requires explicit native fd transfer or a socket-based wakeup fallback; writing another process's recorded integer fd is invalid. Reconstructing a new eventfd after restart does not reconnect an old client's fd automatically. Define one wakeup owner and one producer/consumer ownership model for each ring; the current bounded mailbox layouts are not an implicit arbitrary-MPMC transport.
 
-The first control protocol must include version negotiation, hub epoch, request/correlation ID, bounded frame/payload lengths, structured errors and deadlines. Existing Root1 inline descriptors are small and cannot hold arbitrary quote/chain JSON; support explicit bulk-publication references rather than silently truncating payloads. Do not expose the raw Edict REPL as the external resource-management protocol.
+The first control protocol must include version negotiation, hub epoch, request/correlation ID, bounded frame/payload lengths, structured errors and deadlines. Existing Root1 inline descriptors are small and cannot hold arbitrary JSON; support explicit bulk-publication references rather than silently truncating payloads. Do not expose the raw Edict REPL as the external resource-management protocol.
 
 ## 6. Filesystem and trust rules
 
@@ -140,16 +139,15 @@ The first control protocol must include version negotiation, hub epoch, request/
 - No credentials, native addresses or inherited runtime handles in shared slabs, launch records or catalog JSON. Launch configuration references secret sources without embedding values.
 - Stopping/removing a hub is an explicit lifecycle operation, not arbitrary recursive directory deletion. All tests create and clean only their fixture-owned directories under configured TMPDIR.
 
-## 7. First concrete implementation slice — not started
+## 7. Original implementation proposal — see [G119](../Goals/G119-Root1EdictServiceHub/index.md) for current status
 
-Implement a generic platform fixture before connecting brokerage or adding REST:
+Use only a generic, synthetic platform fixture:
 
 1. **Directory/catalog ownership:** secure create/open, exclusive live owner, versioned atomic catalog and inspect/status. Reject a second owner, malformed metadata, symlink/path attacks and unsupported versions.
 2. **Independent application attachment:** one persistent hub and independently exec'd producer/reader applications find each other only by hub-directory path. Prove add/register/deregister/remove semantics, exhaustion/reclamation and reconnect without killing the hub. Ensure legacy per-VM snapshot saves cannot remove hub catalog, lock or publication files.
 3. **Real shared publication:** producer publishes a supported immutable mapped payload with declared layer/epoch/extent; reader validates and reads the actual shared backing. Prove the bytes are not a copied JSON response and ordinary mutable VM roots are not shared.
 4. **Lifetime/recovery:** reader retains an old image across replacement; retirement prevents new acquisition; publisher death and hub restart fence stale incarnations/grants. Test commit-before-ack retry, cleanup of orphan staging artifacts, bounded mailbox overflow and mapping reclamation.
 5. **Edict surface:** expose only logical operations through a generic hub client module. Existing local Root1 use remains backward-compatible; explicit hub attachment must never silently fall back to a new local singleton.
-6. **Downstream demonstration:** brokerage producer under `DeltaGUI/backend_cpp/brokerage_provider`, message-printer consumer, then a separate REST gateway. Native provider handles remain in the producer process. No market-specific types or credentials enter core AgentC.
 
 Acceptance is actual multi-process runs and negative-path tests, not a schema-only demo or three VMs each importing separate local brokers. No existing completed goal is reopened or new implementation declared complete by this proposal.
 
@@ -160,4 +158,3 @@ Acceptance is actual multi-process runs and negative-path tests, not a schema-on
 - [G107 process launch and handle policy](WP_G107_ProcessIsolatedLaunchContract.md)
 - [Static slot-table image boundary](WP-StaticSlotTableImageBoundary-2026-05-19/index.md)
 - [G110 broker design/prototype](../Archive/Goals/G110-EventfdEpollMicroVmIpcDesign/index.md)
-- [Existing G117 first-slice plan, reviewed separately](WP_G117_AgentcBackendIpcFirstSlicePlan.md)

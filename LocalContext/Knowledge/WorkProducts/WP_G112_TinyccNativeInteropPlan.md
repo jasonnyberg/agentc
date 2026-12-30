@@ -118,7 +118,7 @@ Use `tcc_add_symbol` as the primary linker/symbol-cache mechanism:
 
 - AgentC helper symbols (`agentc_tcc_arg_text`, `agentc_tcc_result_*`, logging)
 - Optional math symbols (`sin`, `cos`, etc.) from a preloaded whitelist
-- Later: exported C ABI façades over internal libraries or DeltaGUI backend capabilities
+- Later: exported C ABI façades over internal libraries
 
 This avoids arbitrary dynamic linking by default and lets AgentC reject code that references unavailable symbols.
 
@@ -155,17 +155,6 @@ TCC-generated code is unsafe native code. The safe production shape is compile+e
 - Shared data should be copied or passed through controlled mmap resources; raw process pointers do not cross process boundaries.
 
 MVP may allow in-process test execution behind `unsafe`/developer gates, but the planned product surface should be process-isolated.
-
-### 8. Relationship to DeltaGUI
-
-Longer term, AgentC can leverage `~/DeltaGUI` by exposing a **C ABI façade** over selected backend capabilities, not by asking TinyCC to compile C++ directly. Candidate shape:
-
-1. DeltaGUI backend exposes `extern "C"` functions or a separate adapter library.
-2. AgentC preloads that adapter and registers whitelisted symbols into TCC via `tcc_add_symbol`.
-3. Generated C adapters call those stable C functions to query/transform backend data.
-4. Integration happens in an isolated tool micro-VM so backend handles and credentials remain controlled.
-
-This is intentionally downstream of the core TCC substrate.
 
 ## Security and Safety Policy
 
@@ -204,10 +193,6 @@ Move untrusted compile+execute into process-isolated workers with structured res
 
 Add a controlled dlopen/dlsym symbol cache that registers whitelisted host functions into TCC via `tcc_add_symbol`; support C headers / virtual headers for exposed APIs.
 
-### G117 — AgentC / DeltaGUI Market Data Hub Integration
-
-Downstream application/integration track: rebuild the DeltaGUI backend direction as an AgentC-hosted market-data pub/sub hub for provider subscription configuration, normalized stock/option events, configurable history, highlight publication, and DeltaGUI/agent subscribers. The original C ABI façade remains the first transitional bridge slice: expose one selected safe/read-only `~/DeltaGUI` or backend capability through an AgentC-owned `extern "C"` adapter and make it usable from isolated AgentC/TCC worker adapters.
-
 ## Interaction with G075
 
 G075 remains the long-arc speculative-native-architecture goal. The TinyCC track is complementary:
@@ -237,4 +222,3 @@ This gives a real executable foundation without disturbing Cartographer.
 - Should first Edict exposure be a bootstrap VM capsule (`tcc.compile!`) or an imported primitive module (`tcc.edict`) following the G111 pattern?
 - How much of the helper C API should be actual installed header vs virtual injected header?
 - Should worker-process isolation be mandatory before any Edict-facing `tcc.run!` is exposed, or can in-process execution exist behind `unsafe_extensions_allow!` for tests?
-- What is the smallest AgentC market-data hub slice worth building first: fixture/provider ingest and canonical event schemas, or a DeltaGUI/backend C ABI façade probe feeding the hub?

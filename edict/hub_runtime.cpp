@@ -9,6 +9,7 @@
 #include "hub_transport.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fcntl.h>
 #include <limits.h>
@@ -16,6 +17,7 @@
 #include <poll.h>
 #include <set>
 #include <signal.h>
+#include <string_view>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -33,6 +35,8 @@ using Broker = root1::Root1ResourceBroker;
 class Trace {
     Fd output;
     bool socket = false;
+    bool timing = false;
+    uint64_t checkpoints = 0;
 public:
     Trace() {
         struct stat st{};
@@ -42,9 +46,22 @@ public:
             output.reset(fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3));
         else
             output.reset(open("/proc/self/fd/1", O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY));
+        const auto* setting = std::getenv("AGENTC_HUB_TIMING");
+        timing = setting && std::string_view(setting) == "1";
     }
-    void operator()(const Json& event) {
+    void noteCheckpoint() { ++checkpoints; }
+    void operator()(Json event, root1::CoordinationSlab* destination = nullptr, uint64_t participant = 0) {
         if (output.get() < 0) return;
+        if (timing) {
+            event["monotonic_ns"] = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now().time_since_epoch()).count();
+            event["checkpoints"] = checkpoints;
+            // The receiver may already have consumed this descriptor.
+            if (destination) {
+                if (auto* slot = destination->findParticipantSlot(participant))
+                    event["queued"] = slot->mailbox.approximateSize();
+            }
+        }
         const auto line = event.dump() + "\n";
         if (line.size() > PIPE_BUF) return;
         const auto n = socket ? send(output.get(), line.data(), line.size(), MSG_DONTWAIT | MSG_NOSIGNAL)
@@ -241,6 +258,7 @@ private:
     void checkpoint(const char* status) {
         snapshot(status);
         store.commit(state);
+        report.noteCheckpoint();
     }
 
     void launch(Service& s) {
@@ -337,7 +355,7 @@ private:
         if (expectReply) outstanding.emplace(correlation, Request{&from, to->incarnation, Clock::now() + 5s});
         if (reply) outstanding.erase(correlation);
         report({{"kind", "route"}, {"from", from.id}, {"to", to->id}, {"correlation", correlation},
-                {"sequence", d.sequence}, {"incarnation", to->incarnation}});
+                {"sequence", d.sequence}, {"incarnation", to->incarnation}}, to->slab.get(), to->participant);
     }
 
     void reserve(Service& s, const Json& frame) {

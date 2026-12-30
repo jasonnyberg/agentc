@@ -5,6 +5,7 @@
 #include "../hub_payload.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -36,7 +37,7 @@ protected:
     void TearDown() override {
         if (!base.empty()) fs::remove_all(base);
     }
-    int runHub(int output = -1, bool ignoreChildren = false) {
+    int runHub(int output = -1, bool ignoreChildren = false, bool timing = false) {
         const auto root = base / "root.edict";
         const auto hub = base / "hub";
         const auto log = base / "trace";
@@ -46,6 +47,8 @@ protected:
             if (output >= 0) {
                 if (dup2(output, STDOUT_FILENO) < 0) _exit(126);
             } else if (!freopen(log.c_str(), "w", stdout)) _exit(126);
+            if (timing) setenv("AGENTC_HUB_TIMING", "1", 1);
+            else unsetenv("AGENTC_HUB_TIMING");
             if (ignoreChildren) {
                 // Bypass timeout: its own child supervision may reset SIGCHLD.
                 if (signal(SIGCHLD, SIG_IGN) == SIG_ERR) _exit(126);
@@ -1002,6 +1005,28 @@ TEST_F(HubProcessTest, InlineGrantDoesNotAuthorizePublication) {
     EXPECT_EQ(events("error").front().at("payload"), "denied");
     EXPECT_TRUE(events("published").empty());
     EXPECT_TRUE(events("mapped").empty());
+}
+
+TEST_F(HubProcessTest, TimingIsOptInAndInlineRoutesDoNotCheckpoint) {
+    demo();
+    ASSERT_EQ(runHub(), 0);
+    for (const auto& row : trace) {
+        EXPECT_FALSE(row.contains("monotonic_ns"));
+        EXPECT_FALSE(row.contains("checkpoints"));
+        EXPECT_FALSE(row.contains("queued"));
+    }
+    ASSERT_EQ(runHub(-1, false, true), 0);
+    uint64_t previous = 0;
+    for (const auto& row : trace) {
+        ASSERT_TRUE(row.contains("monotonic_ns"));
+        EXPECT_GE(row.at("monotonic_ns"), previous);
+        previous = row.at("monotonic_ns");
+    }
+    const auto routes = events("route");
+    ASSERT_EQ(routes.size(), 4u);
+    EXPECT_GT(routes.front().at("checkpoints"), 0u);
+    EXPECT_EQ(routes.front().at("checkpoints"), routes.back().at("checkpoints"));
+    for (const auto& route : routes) EXPECT_LE(route.at("queued"), 1u);
 }
 
 TEST_F(HubProcessTest, RootRoutesTwoEdictServices) {

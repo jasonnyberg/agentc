@@ -44,6 +44,55 @@ The root returns the combined string in its `stop` action.
   but this mode does not snapshot or restore service workspaces. There is no
   durable queue or isolation from other processes running as the same user.
 
+## Measuring the platform (Linux)
+
+Use a Release build and Python 3.9+ with readable `/proc` task statistics.
+Run on an otherwise idle host. The runner creates a fresh private hub per trial
+under Python's temporary directory, runs only synthetic Edict services and
+stops them before removing the directory. It prints summaries to stderr and
+JSON to stdout, or writes a new file with `--output`.
+
+```sh
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DAGENTC_INSTALL=OFF
+cmake --build build-release --target edict -j8
+python3 -B demo/hub/benchmark.py --runs 3 --messages 2000 --batches 100 --idle 1
+```
+
+Use `--binary PATH` to select another kernel or `--cases relay ring8 rpc mapped slow`
+to select individual workloads. `hub_benchmark_smoke` exercises the same checks
+with small counts under CTest when Python is available. It sets no rate target.
+See [the measured Release baseline](baseline-7a.md).
+
+- `relay`: one 16-byte token between two workers using one-way send grants.
+  `ring8`: eight workers in a ring, each starting one token. Each accepted hop
+  counts once, not once for send and again for receive. Timing is the interval
+  between successive routes, **not** per-message latency for concurrent work.
+- `rpc`: one outstanding 16-byte echo request. Each completed pair has two
+  messages. Latency is the interval from one request enqueue to the next,
+  including the requester VM's reply handler. The reported rate is for the
+  entire Edict service path, not a raw mailbox or IPC microbenchmark.
+- `mapped` and `slow`: one 256 KiB sealed batch at a time. The reader takes
+  one or sixteen local 4 KiB slices respectively, then releases before the
+  next request. Rates use full backing bytes published, not slice bytes read.
+  Checkpoints and durable manifests are included. A `mapped` to `released`
+  interval measures the observed portion of a pin, not its full lifetime.
+- `AGENTC_HUB_TIMING=1` adds supervisor monotonic timestamps, checkpoint counts
+  and post-enqueue depth samples to the existing diagnostic trace. The default
+  trace stays unchanged. The benchmark includes trace serialization and writing
+  to a regular file. It discards 100 inline or 5 mapped warm-up cycles and
+  records one extra boundary so N intervals always have N+1 timestamps.
+  Each percentile uses nearest rank; summaries take the median across trials.
+  Missing routes, bad correlations, unmatched publications, unexpected errors
+  (including `would_block`) or incomplete cleanup invalidate the run.
+- Startup ends at the last worker's `ready` event, before `start`. FD, RSS and
+  proportional memory (PSS) snapshots cover the supervisor and all workers,
+  excluding the Python runner. Samples near startup, warm-up, midpoint and
+  completion are asynchronous; short-lived descriptors may be missed. Idle CPU
+  and scheduling counts are summed from per-thread `schedstat` after traffic
+  drains. Scheduling counts are a wakeup proxy, not kernel wakeup tracing.
+  The shutdown reader registers **after** measurement. The closed-loop cases
+  are not overload tests; use the separate saturation check below.
+
 ## Whole-service backpressure check
 
 ```sh
