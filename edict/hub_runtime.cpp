@@ -166,6 +166,11 @@ public:
             readers.configure(topology.at("readers"), ids);
             state["readers"] = topology.at("readers");
         }
+        if (topology.contains("reader_candidates")) {
+            if (!topology.contains("request_id")) throw std::runtime_error("reader candidates require a topology request ID");
+            readers.configure(topology.at("reader_candidates"), ids, false);
+            state["reader_candidates"] = topology.at("reader_candidates");
+        }
         readers.checkpoint = [this] { checkpoint("running"); };
         readers.report = [this](const Json& event) { report(event); };
         if (topology.contains("request_id")) {
@@ -174,6 +179,7 @@ public:
             const auto ack = store.installTopology(topology.at("request_id"), state);
             state["definition_epoch"] = ack.at("epoch");
             state["request_id"] = ack.at("request_id");
+            readers.restoreMembership();
             report(ack);
         } else {
             for (const auto& def : definitions) store.define(def.at("id"), def);
@@ -192,6 +198,7 @@ public:
         } catch (...) {
             readers.closeAll();
             for (auto& [id, service] : services) if (service.pid > 0) retire(service, true);
+            readers.restoreMembership(); // discard any uncommitted policy change
             checkpoint("failed");
             throw;
         }
@@ -217,7 +224,8 @@ private:
     bool stopping = false;
 
     Channel channel(const Service& s) const { return {s.control.get(), store.epoch(), s.incarnation}; }
-    void checkpoint(const char* status) {
+    void snapshot(const char* status) {
+        if (state.contains("readers") || state.contains("reader_candidates")) state["readers"] = readers.definitions();
         state["publications"] = publications.catalog();
         state["owners"] = leases.owners();
         state["live"] = Json::object();
@@ -228,6 +236,10 @@ private:
                 state["live"][id] = {{"incarnation", s.incarnation}, {"participant", s.participant},
                                      {"generation", s.slab->findParticipantSlot(s.participant)->generation.load()}};
         }
+    }
+
+    void checkpoint(const char* status) {
+        snapshot(status);
         store.commit(state);
     }
 
@@ -445,9 +457,20 @@ private:
         } else if (name == "complete") {
             Json event = {{"kind", "complete"}, {"from", s.id}, {"payload", body.value("payload", "")}};
             report(event);
-            const auto action = policy.turn(event).at("action").get<std::string>();
-            if (action == "stop") stopping = true;
-            else if (action != "none") throw std::runtime_error("invalid root completion decision");
+            auto decision = policy.turn(event);
+            if (decision.at("action") == "reader_add" || decision.at("action") == "reader_remove") {
+                // Only the root's returned decision is authoritative. Neither
+                // a worker completion payload nor a client frame is a command.
+                const auto receipt = store.changeReader(decision, [&] {
+                    readers.setEnabled(decision.at("id"), decision.at("action") == "reader_add");
+                    snapshot("running");
+                    return state;
+                });
+                report(receipt);
+                decision = policy.turn(receipt);
+            }
+            if (decision.at("action") == "stop") stopping = true;
+            else if (decision.at("action") != "none") throw std::runtime_error("invalid root completion decision");
         } else if (name == "fail") {
             throw std::runtime_error(s.id + ": " + body.value("payload", "service failed"));
         } else throw std::runtime_error("unsupported service action: " + name);

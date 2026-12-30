@@ -1,6 +1,6 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 6d independent read-only admission and reconnect verified; live membership changes pending, 2026-12-30
+**Status**: ACTIVE — phase 6d verified for root-approved read-only membership; whole-service backpressure and phase 7 remain, 2026-12-30
 
 ## Objective
 
@@ -24,12 +24,20 @@ AgentC/J3 is a secure application platform under development. A root Edict progr
 - [x] Phase 6b: integrate logical grants into managed Edict services; test unexpected exits of owner, waiter and reader processes with supervisor-controlled deadlines.
 - [x] Phase 6c: restart the supervisor with a worker still active, reject stale grants and retry a committed topology installation after a lost acknowledgment.
 - [x] Phase 6d: explicitly admitted independent read-only attachment, status, deregistration and reconnect.
-- [ ] Phase 6d: root-authorized add/remove of reader definitions while running, with durable operation-specific retries.
-- [ ] Phase 7: measurements and extension examples.
+- [x] Phase 6d: root-authorized add/remove of pre-approved reader definitions while running, with durable operation-specific retries.
+- [ ] Phase 7: measure startup, idle behavior, p50/p99 latency, throughput, queue pressure, descriptors and pinned bytes across inline, mapped and slow-reader workloads. Optimize only measured bottlenecks.
+- [ ] Phase 7: share validated common code across service processes while retaining different private bindings. Adapt scheduler integration only if required.
+- [ ] Phase 7: synthetic producer, printer and aggregate service consume one immutable version with independent reader lag measurements before G117 integration.
 
 ## Progress
 
 ### 2026-12-30
+
+#### Phase 6d — live membership and durable retries
+
+- [Membership demo](../../../../demo/hub/README.md#root-controlled-reader-membership): `on.complete` in the root Edict program can add or remove a route declared in `readers` or `reader_candidates`. The worker and client protocols cannot do this. The supervisor commits the changed policy, live state, offers and receipt together before `on.reader_committed`. Version 2 catalogs retain up to 1024 reader changes per directory; older supervisors reject them.
+- `HubProcessTest.ReaderMembershipWithdrawsActiveOfferAndFencesRetry` verified removing a connected guest with an outstanding offer while another reader continued. Other cases cover pre-ready removal, pinned bytes, retry after a missing acknowledgment, different installations, conflicting operations/IDs, invalid records and restart without reissuing a withdrawal. A prior mapping stays readable; neither a pin nor a live binding is restored.
+- Two real CLI runs in one fresh directory returned the same epoch 1 receipts (revisions 5 and 14) with just two changes in the catalog. Guest read once, then was denied, including both attempts in epoch 2. Viewer read in both epochs. 45 Root1 and 126 focused Edict tests passed, 18 admission/membership cases × 20 repetitions (360 executions), full TinyCC-on CTest 9/9. Next: stalled managed-handler backpressure through the full event loop, separate from independent-client timeout.
 
 #### Phase 6d — independent read-only admission
 

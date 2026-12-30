@@ -1,0 +1,18 @@
+# Only root policy can add or remove the pre-approved guest route.
+[{
+  "request_id":"membership-v1",
+  "services":[{"id":"feed","entry":"membership_feed.edict"}],
+  "readers":[{"id":"viewer","from":"feed","op":"sample"}],
+  "reader_candidates":[{"id":"guest","from":"feed","op":"sample"}]
+}] from_json! @topology
+[ {"action":"start"} ] @on.ready
+[
+    {"open":"yes"} overlay.new! event.payload overlay.has! test &
+        {"action":"reader_add","id":"guest","request_id":"open-guest"}
+    |
+        {"close":"yes"} overlay.new! event.payload overlay.has! test &
+            {"action":"reader_remove","id":"guest","request_id":"close-guest"}
+        | {"action":"stop"}
+] @on.complete
+[ {"action":"none"} ] @on.reader_committed
+[ {"action":"fail"} ] @on.exit

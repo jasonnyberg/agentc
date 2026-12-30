@@ -1,0 +1,18 @@
+# First viewer release ends guest access. Second viewer release stops the demo.
+"" @workspace.first
+[ {"action":"complete","payload":"open"} ] @on.start
+[
+    {"action":"publish","payload":"read-only sample"} @out
+    event.reader @out.to event.op @out.op out
+] @on.reader_joined
+[
+    {"viewer":"yes"} overlay.new! event.reader overlay.has! test &
+        workspace.first test &
+            {"action":"complete","payload":"done"}
+        |
+            workspace < "yes" /@first > /
+            {"action":"complete","payload":"close"}
+    | {"action":"none"}
+] @on.reader_released
+[ {"action":"none"} ] @on.error
+[ {"action":"none"} ] @on.stop

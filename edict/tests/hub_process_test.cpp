@@ -90,11 +90,13 @@ protected:
         std::ofstream(base / "root.edict") << text.replace(pos, before.size(), after);
     }
     Json catalog() const { return Json::parse(std::ifstream(base / "hub/catalog.json")); }
+    template<class Exercise> void interact(const fs::path& root, Exercise exercise);
 };
 
-TEST_F(HubProcessTest, IndependentJoin) {
+template<class Exercise>
+void HubProcessTest::interact(const fs::path& root, Exercise exercise) {
     using agentc::edict::hub::Fd;
-    const auto root = fs::path(TEST_EDICT_SOURCE_DIR) / "../demo/hub/independent.edict";
+    trace.clear();
     const auto hub = base / "hub";
     int pair[2];
     ASSERT_EQ(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 0);
@@ -125,10 +127,6 @@ TEST_F(HubProcessTest, IndependentJoin) {
         trace.push_back(Json::parse(line, line + n));
         return trace.back().at("kind").get<std::string>();
     };
-    ASSERT_EQ(next(), "ready");
-    ASSERT_EQ(next(), "listening");
-    const auto path = hub / "control.sock";
-    ASSERT_TRUE(fs::is_socket(path));
     auto client = [&](const char* mode, const char* name, int expected) {
         const auto output = base / "client.json";
         const auto worker = fork();
@@ -145,12 +143,33 @@ TEST_F(HubProcessTest, IndependentJoin) {
         EXPECT_EQ(WEXITSTATUS(status), expected);
         return Json::parse(std::ifstream(output));
     };
-    EXPECT_EQ(client("--hub-status", nullptr, 0).at("epoch"), 1u);
-    EXPECT_EQ(client("--hub-join", "feed", 1).at("error"), "denied");
-    EXPECT_EQ(client("--hub-join", "unknown", 1).at("error"), "denied");
-    // Keep an admitted but not yet ready reader open. It cannot monopolize
-    // the pump, register twice, or use the managed service action protocol.
-    {
+    exercise(next, client);
+    if (HasFatalFailure()) return;
+    while (next() != "reaped") ASSERT_LT(trace.size(), 32u);
+    int status = 0;
+    ASSERT_EQ(waitpid(pid, &status, 0), pid);
+    cleanup.pid = -1;
+    EXPECT_EQ(status, 0);
+    EXPECT_FALSE(fs::exists(hub / "control.sock"));
+    const auto doc = catalog();
+    EXPECT_EQ(doc.at("state").at("status"), "stopped");
+    EXPECT_TRUE(doc.at("state").at("live").empty());
+    EXPECT_TRUE(doc.at("state").at("publications").empty());
+}
+
+TEST_F(HubProcessTest, IndependentJoin) {
+    const auto root = fs::path(TEST_EDICT_SOURCE_DIR) / "../demo/hub/independent.edict";
+    const auto hub = base / "hub";
+    Json first, second;
+    interact(root, [&](auto& next, auto& client) {
+        ASSERT_EQ(next(), "ready");
+        ASSERT_EQ(next(), "listening");
+        ASSERT_TRUE(fs::is_socket(hub / "control.sock"));
+        EXPECT_EQ(client("--hub-status", nullptr, 0).at("epoch"), 1u);
+        EXPECT_EQ(client("--hub-join", "feed", 1).at("error"), "denied");
+        EXPECT_EQ(client("--hub-join", "unknown", 1).at("error"), "denied");
+        // Keep an admitted but not yet ready reader open. It cannot monopolize
+        // the pump, register twice, or use the managed service action protocol.
         using namespace agentc::edict::hub;
         uint64_t epoch = 0;
         Fd connection(HubDirectory::connectControl(hub, epoch)), inbox, bell;
@@ -171,19 +190,15 @@ TEST_F(HubProcessTest, IndependentJoin) {
         peer.send({{"kind", "action"}, {"body", {{"action", "complete"}}}});
         ASSERT_EQ(poll(&sock, 1, 2000), 1);
         EXPECT_EQ(peer.receive().at("kind"), "error");
-    }
-    const auto first = client("--hub-join", "viewer", 0);
-    EXPECT_EQ(client("--hub-status", nullptr, 0).at("active_readers"), 0u);
-    const auto second = client("--hub-join", "viewer", 0);
+        first = client("--hub-join", "viewer", 0);
+        EXPECT_EQ(client("--hub-status", nullptr, 0).at("active_readers"), 0u);
+        second = client("--hub-join", "viewer", 0);
+    });
+    if (HasFatalFailure()) return;
     EXPECT_EQ(first.at("epoch"), second.at("epoch"));
     EXPECT_NE(first.at("incarnation"), second.at("incarnation"));
     EXPECT_NE(first.at("participant"), second.at("participant"));
     EXPECT_NE(first.at("publication"), second.at("publication"));
-    while (next() != "reaped") ASSERT_LT(trace.size(), 32u);
-    int status = 0;
-    ASSERT_EQ(waitpid(pid, &status, 0), pid);
-    cleanup.pid = -1;
-    EXPECT_EQ(status, 0);
     const auto published = events("published");
     ASSERT_EQ(published.size(), 2u);
     size_t index = 0;
@@ -198,11 +213,93 @@ TEST_F(HubProcessTest, IndependentJoin) {
     EXPECT_EQ(events("ready").size(), 1u);
     EXPECT_EQ(events("joined").size(), 2u);
     EXPECT_EQ(events("left").size(), 2u);
-    EXPECT_FALSE(fs::exists(path));
-    const auto doc = catalog();
-    EXPECT_EQ(doc.at("state").at("status"), "stopped");
-    EXPECT_TRUE(doc.at("state").at("live").empty());
-    EXPECT_TRUE(doc.at("state").at("publications").empty());
+}
+
+TEST_F(HubProcessTest, ReaderMembershipWithdrawsActiveOfferAndFencesRetry) {
+    using namespace agentc::edict::hub;
+    const auto root = fs::path(TEST_EDICT_SOURCE_DIR) / "../demo/hub/membership.edict";
+    std::vector<Json> receipts;
+    for (unsigned launch : {1, 2}) {
+        interact(root, [&](auto& next, auto& client) {
+            auto until = [&](const char* kind) {
+                while (next() != kind) ASSERT_LT(trace.size(), 32u);
+            };
+            until("reader_committed");
+            EXPECT_EQ(trace.back().at("operation"), "reader_add");
+            Fd connection, inbox, bell;
+            if (launch == 1) {
+                EXPECT_EQ(client("--hub-join", "guest", 0).at("kind"), "read");
+                until("left");
+                uint64_t epoch;
+                connection.reset(HubDirectory::connectControl(base / "hub", epoch));
+                Channel peer{connection.get(), epoch, 0};
+                pollfd fd{peer.fd, POLLIN, 0};
+                peer.send({{"kind", "register"}, {"id", "guest"}});
+                ASSERT_EQ(poll(&fd, 1, 2000), 1);
+                peer.incarnation = peer.receive().at("binding");
+                ASSERT_EQ(poll(&fd, 1, 2000), 1);
+                readPacket(peer.fd, &inbox, &bell);
+                peer.send({{"kind", "ready"}});
+                until("published");
+                ASSERT_TRUE(catalog().at("state").at("live").contains("guest"));
+                ASSERT_EQ(catalog().at("state").at("publications").size(), 1u);
+            } else {
+                // Repeating the original add after removal is a receipt lookup.
+                EXPECT_EQ(client("--hub-join", "guest", 1).at("error"), "denied");
+            }
+            EXPECT_EQ(client("--hub-join", "viewer", 0).at("epoch"), launch);
+            until("reader_committed");
+            EXPECT_EQ(trace.back().at("operation"), "reader_remove");
+            if (launch == 1) {
+                pollfd closed{connection.get(), POLLIN, 0};
+                ASSERT_EQ(poll(&closed, 1, 2000), 1);
+                char byte;
+                EXPECT_EQ(recv(connection.get(), &byte, 1, MSG_DONTWAIT), 0);
+            }
+            const auto doc = catalog();
+            EXPECT_FALSE(doc.at("state").at("live").contains("guest"));
+            EXPECT_TRUE(doc.at("state").at("publications").empty());
+            EXPECT_EQ(doc.at("state").at("readers").size(), 1u);
+            EXPECT_EQ(doc.at("reader_changes").size(), 2u);
+            EXPECT_EQ(client("--hub-join", "guest", 1).at("error"), "denied");
+            EXPECT_EQ(client("--hub-join", "viewer", 0).at("kind"), "read");
+        });
+        if (HasFatalFailure()) return;
+        if (launch == 1) receipts = events("reader_committed");
+        else EXPECT_EQ(events("reader_committed"), receipts);
+    }
+}
+
+TEST_F(HubProcessTest, ReaderMembershipRestoresWithdrawalBeforeFirstAdmission) {
+    std::ofstream(base / "root.edict") << R"(
+        [{"request_id":"site","services":[{"id":"feed","entry":"feed.edict"}],
+          "readers":[{"id":"viewer","from":"feed","op":"sample"}]}] from_json! @topology
+        [{"action":"start"}] @on.ready
+        [{"action":"reader_remove","id":"viewer","request_id":"close"}] @on.complete
+        [{"action":"stop"}] @on.reader_committed
+        [{"action":"fail"}] @on.exit
+    )";
+    std::ofstream(base / "feed.edict") << R"(
+        [{"action":"complete"}] @on.start
+        [{"action":"none"}] @on.stop
+    )";
+    ASSERT_EQ(runHub(), 0);
+    ASSERT_EQ(events("reader_committed").size(), 1u);
+    EXPECT_TRUE(catalog().at("state").at("readers").empty());
+    // A verified installation restores the withdrawal even if the new root
+    // handler never issues a mutation on this launch.
+    changeRoot(R"({"action":"reader_remove","id":"viewer","request_id":"close"})", R"({"action":"stop"})");
+    ASSERT_EQ(runHub(), 0);
+    EXPECT_TRUE(events("reader_committed").empty());
+    EXPECT_TRUE(catalog().at("state").at("readers").empty());
+    std::ofstream(base / "feed.edict") << R"(
+        [{"action":"reader_add","id":"viewer","request_id":"reopen"}] @on.start
+        [{"action":"none"}] @on.stop
+    )";
+    EXPECT_EQ(runHub(), 1); // worker actions cannot change root policy
+    EXPECT_TRUE(events("reader_committed").empty());
+    EXPECT_EQ(catalog().at("reader_changes").size(), 1u);
+    EXPECT_TRUE(catalog().at("state").at("readers").empty());
 }
 
 TEST_F(HubProcessTest, RestartFencesOldEpoch) {

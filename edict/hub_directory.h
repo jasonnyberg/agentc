@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <nlohmann/json.hpp>
@@ -25,6 +26,12 @@ public:
     // Idempotent installation of a validated, immutable topology, not a
     // request to resume a process. Returns the original durable receipt.
     nlohmann::json installTopology(const std::string& requestId, const nlohmann::json& topology);
+    // Only the verified installation's definitions survive, never its sessions.
+    nlohmann::json readerChanges() const;
+    // Called on the supervisor thread. prepare runs once for a new operation
+    // under the catalog lock; it must not re-enter the directory.
+    nlohmann::json changeReader(const nlohmann::json& action,
+                                const std::function<nlohmann::json()>& prepare);
     void define(const std::string& id, const nlohmann::json& definition);
     static bool validId(const std::string& id);
 
@@ -41,6 +48,7 @@ public:
     static int lockState(const std::string& path, const std::string& id, uint64_t expectedEpoch = 0);
 
 private:
+    nlohmann::json checkedCatalog() const; // caller holds commitMutex_
     int root_;
     int owner_;
     uint64_t socketInode_ = 0;
@@ -48,6 +56,8 @@ private:
     uint64_t revision_ = 0;
     uint64_t publicationFloor_ = 0;
     nlohmann::json receipts_ = nlohmann::json::object();
+    std::string installation_;
+    nlohmann::json changes_ = nlohmann::json::array();
     mutable std::mutex commitMutex_;
 };
 

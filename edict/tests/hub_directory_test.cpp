@@ -193,6 +193,103 @@ TEST_F(HubDirectoryTest, CommitRefusesReplacedCatalogSymlink) {
     EXPECT_EQ(catalog().at("revision"), before.at("revision").get<uint64_t>() + 1);
 }
 
+TEST_F(HubDirectoryTest, ReaderMembershipRetryAfterCommitBeforeAcknowledgment) {
+    const auto topology = json::parse(R"({"services":[{"id":"feed"}],"readers":[{"id":"viewer","from":"feed","op":"read"}]})");
+    const json remove = {{"action", "reader_remove"}, {"id", "viewer"}, {"request_id", "withdraw"}};
+    const auto withdrawn = json::parse(R"({"readers":[],"live":{},"publications":{}})");
+    // The fixture supervisor exits before the receipt reaches root Edict.
+    ASSERT_EXIT({
+        HubDirectory first(root);
+        first.installTopology("project", topology);
+        first.changeReader(remove, [&] { return withdrawn; });
+        ::_exit(0);
+    }, testing::ExitedWithCode(0), "");
+    const auto committed = catalog();
+    EXPECT_EQ(committed.at("version"), 2u);
+    EXPECT_EQ(committed.at("state"), withdrawn);
+    const auto receipt = committed.at("reader_changes").at(0);
+    EXPECT_EQ(receipt.at("revision"), committed.at("revision"));
+    EXPECT_EQ(receipt.at("epoch"), 1u);
+    EXPECT_FALSE(receipt.contains("participant"));
+    EXPECT_FALSE(receipt.contains("incarnation"));
+    int calls = 0;
+    auto prepare = [&] { ++calls; return withdrawn; };
+    {
+        HubDirectory second(root);
+        EXPECT_THROW(second.changeReader(remove, prepare), std::invalid_argument);
+        second.installTopology("project", topology);
+        const auto before = catalog();
+        EXPECT_EQ(second.readerChanges(), json::array({receipt}));
+        EXPECT_EQ(second.changeReader(remove, prepare), receipt);
+        auto conflict = remove;
+        conflict["action"] = "reader_add";
+        EXPECT_THROW(second.changeReader(conflict, prepare), std::runtime_error);
+        conflict = remove;
+        conflict["id"] = "other";
+        EXPECT_THROW(second.changeReader(conflict, prepare), std::runtime_error);
+        conflict = remove;
+        conflict["from"] = "feed";
+        EXPECT_THROW(second.changeReader(conflict, prepare), std::invalid_argument);
+        EXPECT_EQ(calls, 0);
+        EXPECT_EQ(catalog(), before);
+    }
+    HubDirectory third(root);
+    third.installTopology("other-project", topology);
+    EXPECT_TRUE(third.readerChanges().empty());
+    EXPECT_EQ(third.changeReader(remove, prepare).at("epoch"), 3u);
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(catalog().at("reader_changes").size(), 2u);
+}
+
+TEST_F(HubDirectoryTest, ReaderMembershipValidatesCommittedHistoryAndIgnoresOrphans) {
+    const auto topology = json::parse(R"({"services":[{"id":"feed"}],"reader_candidates":[{"id":"guest","from":"feed","op":"read"}]})");
+    const json add = {{"action", "reader_add"}, {"id", "guest"}, {"request_id", "enable"}};
+    const json remove = {{"action", "reader_remove"}, {"id", "guest"}, {"request_id", "disable"}};
+    auto prepare = [] { return json::object(); };
+    {
+        HubDirectory first(root);
+        first.installTopology("project", topology);
+        const auto before = catalog();
+        const auto rev = before.at("revision").get<uint64_t>() + 1;
+        std::ofstream(root / "coordination/1" / ("reader-" + std::to_string(rev) + ".json")) << "orphan";
+        EXPECT_THROW(first.changeReader(add, prepare), std::system_error);
+        EXPECT_EQ(catalog(), before);
+    }
+    {
+        HubDirectory next(root);
+        next.installTopology("project", topology);
+        EXPECT_TRUE(next.readerChanges().empty());
+        next.changeReader(add, prepare);
+        next.changeReader(remove, prepare);
+    }
+    const auto committed = catalog();
+    auto check = [&](const json& broken) {
+        std::ofstream(root / "catalog.json") << broken.dump();
+        EXPECT_THROW(HubDirectory{root}, std::exception);
+        EXPECT_EQ(catalog(), broken);
+    };
+    auto broken = committed;
+    broken["reader_changes"].erase(1);
+    check(broken);
+    broken = committed;
+    broken["reader_changes"][1]["request_id"] = "enable";
+    check(broken);
+    broken = committed;
+    broken["reader_changes"][0]["epoch"] = 2.0;
+    check(broken);
+    broken = committed;
+    broken["reader_changes"][1]["id"] = "another";
+    check(broken);
+    std::ofstream(root / "catalog.json") << committed.dump();
+    const auto rev = committed.at("reader_changes").at(1).at("revision").get<uint64_t>();
+    const auto file = root / "coordination/2" / ("reader-" + std::to_string(rev) + ".json");
+    std::ofstream(file) << "{}";
+    EXPECT_THROW(HubDirectory{root}, std::runtime_error);
+    fs::remove(file);
+    EXPECT_THROW(HubDirectory{root}, std::system_error);
+    EXPECT_EQ(catalog(), committed);
+}
+
 TEST_F(HubDirectoryTest, TopologyRetryAfterCommitBeforeAcknowledgment) {
     const auto topology = json::parse(R"({"services":[{"id":"echo","entry":"echo.edict"}],"routes":[]})");
     // End the test supervisor after the durable rename and before any

@@ -33,6 +33,23 @@ TEST(HubProgramTest, IndependentReaderPolicyAndFeed) {
     }
 }
 
+TEST(HubProgramTest, ReaderMembershipIsDecidedByRoot) {
+    HubProgram root(demo("membership.edict"), json::object());
+    HubProgram feed(demo("membership_feed.edict"), json::object());
+    EXPECT_EQ(root.topology().at("reader_candidates").at(0).at("id"), "guest");
+    auto decision = [&](const json& event) {
+        const auto out = feed.turn(event);
+        EXPECT_EQ(out.at("action"), "complete");
+        return root.turn({{"kind", "complete"}, {"from", "feed"}, {"payload", out.at("payload")}});
+    };
+    EXPECT_EQ(decision({{"kind", "start"}}).at("action"), "reader_add");
+    EXPECT_EQ(root.turn({{"kind", "reader_committed"}}).at("action"), "none");
+    EXPECT_EQ(feed.turn({{"kind", "reader_released"}, {"reader", "guest"}}).at("action"), "none");
+    const json release = {{"kind", "reader_released"}, {"reader", "viewer"}};
+    EXPECT_EQ(decision(release).at("action"), "reader_remove");
+    EXPECT_EQ(decision(release).at("action"), "stop");
+}
+
 TEST(HubProgramTest, ResourceDemoKeepsOpaqueGrantAcrossTurns) {
     HubProgram root(demo("resources.edict"), json::object());
     const auto policy = root.topology().at("resources").at(0);

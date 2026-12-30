@@ -125,20 +125,21 @@ json readCatalog(int root, bool snapshot = false) {
     checkPrivate(file.fd, catalogName, false, snapshot);
     auto doc = parseHubObject(readBounded(file.fd));
     if (!doc.contains("version") ||
-        !doc.at("version").is_number_unsigned() || doc.at("version") != 1 ||
+        !doc.at("version").is_number_unsigned() || (doc.at("version") != 1 && doc.at("version") != 2) ||
         !doc.contains("epoch") || !doc.at("epoch").is_number_unsigned() || doc.at("epoch") == 0 ||
         !doc.contains("revision") || !doc.at("revision").is_number_unsigned() || doc.at("revision") == 0 ||
         (doc.contains("publication_floor") && !doc.at("publication_floor").is_number_unsigned()) ||
         !doc.contains("state")) {
         throw std::runtime_error("hub: malformed or unsupported catalog");
     }
+    std::set<uint64_t> revisions;
     if (doc.contains("topology_receipts")) {
         const auto& receipts = doc.at("topology_receipts");
         if (!receipts.is_object() || receipts.size() > maxReceipts)
             throw std::runtime_error("hub: invalid topology receipts");
         // Each epoch consumes a revision before an installation can commit.
         // No two installations can own the same epoch or catalog revision.
-        std::set<uint64_t> installed, revisions;
+        std::set<uint64_t> installed;
         for (const auto& [id, record] : receipts.items()) {
             if (!HubDirectory::validId(id) || record.size() != 2 || !record.contains("epoch") ||
                 !record.at("epoch").is_number_unsigned() || !record.at("epoch").get<uint64_t>() ||
@@ -149,6 +150,35 @@ json readCatalog(int root, bool snapshot = false) {
                 !installed.insert(record.at("epoch").get<uint64_t>()).second)
                 throw std::runtime_error("hub: invalid topology receipt");
         }
+    }
+    // Older supervisors must reject, not silently discard, a withdrawal.
+    if (doc.at("version") == 1) {
+        if (doc.contains("reader_changes") || doc.contains("reader_change_count"))
+            throw std::runtime_error("hub: unexpected reader changes");
+        return doc;
+    }
+    const auto& changes = doc.at("reader_changes");
+    if (!changes.is_array() || changes.empty() || changes.size() > maxReceipts ||
+        !doc.at("reader_change_count").is_number_unsigned() || doc.at("reader_change_count") != changes.size())
+        throw std::runtime_error("hub: invalid reader history");
+    std::set<std::pair<std::string, std::string>> requests;
+    uint64_t lastEpoch = 0, lastRevision = 0;
+    for (const auto& change : changes) {
+        const auto topology = change.at("topology").get<std::string>();
+        const auto& origin = doc.at("topology_receipts").at(topology);
+        const auto request = change.at("request_id").get<std::string>();
+        const auto& epoch = change.at("epoch");
+        const auto& revision = change.at("revision");
+        if (change.size() != 7 || change.at("kind") != "reader_committed" ||
+            (change.at("operation") != "reader_add" && change.at("operation") != "reader_remove") ||
+            !HubDirectory::validId(change.at("id")) || !HubDirectory::validId(request) ||
+            !requests.emplace(topology, request).second || !epoch.is_number_unsigned() ||
+            epoch < origin.at("epoch") || epoch < lastEpoch || epoch > doc.at("epoch") ||
+            !revision.is_number_unsigned() || revision <= origin.at("revision") || revision <= epoch ||
+            revision <= lastRevision || revision > doc.at("revision") || !revisions.insert(revision.get<uint64_t>()).second)
+            throw std::runtime_error("hub: invalid reader receipt");
+        lastEpoch = epoch;
+        lastRevision = revision;
     }
     return doc;
 }
@@ -166,11 +196,15 @@ void writeSynced(int fd, const std::string& bytes) {
 }
 
 void writeCatalog(int root, uint64_t epoch, uint64_t& revision, uint64_t publicationFloor,
-                  const json& receipts, const json& state) {
+                  const json& receipts, const json& changes, const json& state) {
     if (revision == UINT64_MAX) throw std::overflow_error("hub: revision exhausted");
-    const auto bytes = json{{"version", 1}, {"epoch", epoch}, {"revision", revision + 1},
-                            {"publication_floor", publicationFloor}, {"topology_receipts", receipts},
-                            {"state", state}}.dump();
+    json doc = {{"version", changes.empty() ? 1 : 2}, {"epoch", epoch}, {"revision", revision + 1},
+                {"publication_floor", publicationFloor}, {"topology_receipts", receipts}, {"state", state}};
+    if (!changes.empty()) {
+        doc["reader_changes"] = changes;
+        doc["reader_change_count"] = changes.size();
+    }
+    const auto bytes = doc.dump();
     if (bytes.size() > maxCatalogBytes) throw std::runtime_error("hub: oversized catalog");
 
     // Never reopen or truncate a temporary left behind by a crashed owner.
@@ -192,6 +226,16 @@ void writeCatalog(int root, uint64_t epoch, uint64_t& revision, uint64_t publica
         syncFd(root);
         return;
     }
+}
+
+std::string changeName(const json& change) {
+    return "reader-" + std::to_string(change.at("revision").get<uint64_t>()) + ".json";
+}
+
+void verifyChange(int coordination, const json& change) {
+    auto dir = directoryAt(coordination, std::to_string(change.at("epoch").get<uint64_t>()));
+    auto record = privateFile(dir.fd, changeName(change), O_RDONLY | O_NONBLOCK);
+    if (readBounded(record.fd) != change.dump()) throw std::runtime_error("hub: changed reader record");
 }
 
 constexpr auto controlName = "control.sock";
@@ -244,9 +288,13 @@ HubDirectory::HubDirectory(const std::string& path) {
         revision_ = prior.at("revision").get<uint64_t>();
         publicationFloor_ = prior.value("publication_floor", uint64_t{0});
         receipts_ = prior.value("topology_receipts", json::object());
+        changes_ = prior.value("reader_changes", json::array());
     }
     directoryAt(root.fd, "applications", true);
     auto coordination = directoryAt(root.fd, "coordination", true);
+    // Only committed records count. An interrupted prepare can leave an
+    // unreferenced file in an earlier epoch, which is never adopted.
+    for (const auto& change : changes_) verifyChange(coordination.fd, change);
     const auto epochName = std::to_string(epoch_);
     struct stat st{};
     if (::fstatat(coordination.fd, epochName.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
@@ -255,7 +303,7 @@ HubDirectory::HubDirectory(const std::string& path) {
     if (errno != ENOENT) fail("check epoch");
     // Prior live bindings are not evidence of liveness. Reserve this epoch
     // durably before creating any artifacts named after it.
-    writeCatalog(root.fd, epoch_, revision_, publicationFloor_, receipts_, json::object());
+    writeCatalog(root.fd, epoch_, revision_, publicationFloor_, receipts_, changes_, json::object());
     if (::mkdirat(coordination.fd, epochName.c_str(), 0700) != 0) fail("create fresh epoch");
     syncFd(coordination.fd);
     root_ = root.release();
@@ -312,16 +360,21 @@ int HubDirectory::connectControl(const std::string& path, uint64_t& epoch) {
 void HubDirectory::commit(const json& state) {
     std::lock_guard<std::mutex> guard(commitMutex_);
     privateFile(root_, catalogName, O_RDONLY | O_NONBLOCK);
-    writeCatalog(root_, epoch_, revision_, publicationFloor_, receipts_, state);
+    writeCatalog(root_, epoch_, revision_, publicationFloor_, receipts_, changes_, state);
+}
+
+json HubDirectory::checkedCatalog() const {
+    const auto current = readCatalog(root_);
+    if (current.at("epoch") != epoch_ || current.at("revision") != revision_ ||
+        current.at("topology_receipts") != receipts_ || current.value("reader_changes", json::array()) != changes_)
+        throw std::runtime_error("hub: stale catalog revision");
+    return current;
 }
 
 json HubDirectory::installTopology(const std::string& requestId, const json& topology) {
     std::lock_guard<std::mutex> guard(commitMutex_);
     if (!validId(requestId)) throw std::invalid_argument("hub: invalid topology request ID");
-    const auto current = readCatalog(root_);
-    if (current.at("epoch") != epoch_ || current.at("revision") != revision_ ||
-        current.at("topology_receipts") != receipts_)
-        throw std::runtime_error("hub: stale catalog revision");
+    const auto current = checkedCatalog();
     const auto& definitions = topology.at("services");
     const auto existing = receipts_.find(requestId);
     if (existing == receipts_.end() && revision_ == UINT64_MAX)
@@ -359,17 +412,64 @@ json HubDirectory::installTopology(const std::string& requestId, const json& top
         const auto before = revision_;
         receipts_[requestId] = receipt;
         try {
-            writeCatalog(root_, epoch_, revision_, publicationFloor_, receipts_, current.at("state"));
+            writeCatalog(root_, epoch_, revision_, publicationFloor_, receipts_, changes_, current.at("state"));
         } catch (...) {
             // Never roll back a visible rename, even if the final fsync failed.
             if (revision_ == before) receipts_.erase(requestId);
             throw;
         }
     }
+    installation_ = requestId;
     auto ack = receipt;
     ack["request_id"] = requestId;
     ack["kind"] = "topology_committed";
     return ack;
+}
+
+json HubDirectory::readerChanges() const {
+    std::lock_guard<std::mutex> guard(commitMutex_);
+    auto result = json::array();
+    for (const auto& change : changes_)
+        if (change.at("topology") == installation_) result.push_back(change);
+    return result;
+}
+
+json HubDirectory::changeReader(const json& action, const std::function<json()>& prepare) {
+    std::lock_guard<std::mutex> guard(commitMutex_);
+    const auto& operation = action.at("action");
+    const auto id = action.at("id").get<std::string>();
+    const auto request = action.at("request_id").get<std::string>();
+    if (installation_.empty() || action.size() != 3 || !validId(id) || !validId(request) ||
+        (operation != "reader_add" && operation != "reader_remove"))
+        throw std::invalid_argument("hub: invalid reader change");
+    checkedCatalog();
+    auto coordination = directoryAt(root_, "coordination");
+    for (const auto& change : changes_) {
+        if (change.at("topology") != installation_ || change.at("request_id") != request) continue;
+        if (change.at("operation") != operation || change.at("id") != id)
+            throw std::runtime_error("hub: reader request ID conflict");
+        verifyChange(coordination.fd, change);
+        syncFd(root_);
+        return change; // even if a later change reversed this operation
+    }
+    if (changes_.size() >= maxReceipts || revision_ == UINT64_MAX)
+        throw std::runtime_error("hub: reader history exhausted");
+    const json change = {{"kind", "reader_committed"}, {"topology", installation_}, {"operation", operation},
+                         {"id", id}, {"request_id", request}, {"epoch", epoch_}, {"revision", revision_ + 1}};
+    const auto state = prepare();
+    auto dir = directoryAt(coordination.fd, std::to_string(epoch_));
+    auto record = privateFile(dir.fd, changeName(change), O_CREAT | O_EXCL | O_WRONLY);
+    writeSynced(record.fd, change.dump());
+    syncFd(dir.fd);
+    const auto before = revision_;
+    changes_.push_back(change);
+    try {
+        writeCatalog(root_, epoch_, revision_, publicationFloor_, receipts_, changes_, state);
+    } catch (...) {
+        if (revision_ == before) changes_.erase(changes_.end() - 1);
+        throw;
+    }
+    return change;
 }
 
 bool HubDirectory::validId(const std::string& id) {

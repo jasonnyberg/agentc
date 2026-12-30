@@ -29,7 +29,8 @@ The root returns the combined string in its `stop` action.
   the worker receives its individual shared inbox and eventfd over that channel.
   Do not put credentials in `input`: definitions are recorded in the catalog.
 - Root `on.ready` authorizes `start` after all workers are ready. `on.complete`
-  returns `stop` or `none`. `on.exit` can request `restart` after an unexpected
+  returns `stop`, `none` or a reader membership change (below).
+  `on.exit` can request `restart` after an unexpected
   running service exit (at most three replacements per service). There is no
   automatic replay. Startup failure or `fail` aborts the group.
 - The root stamps sender identity, request sequence and correlation. The 96-byte
@@ -68,7 +69,7 @@ Status reports the current epoch and active reader count. Both reads return
 incarnation, participant and publication change. Treat participant IDs as
 unsigned 64-bit integers, not floating-point numbers.
 
-- Without a nonempty `readers` array there is no listener. The demo declares
+- Without `readers` or `reader_candidates` entries there is no listener. The demo declares
   `{"id":"viewer","from":"feed","op":"sample"}`. Only this reader name,
   producer and operation are allowed. The producer handles `on.reader_joined`
   with a `publish` action and `on.reader_released` after a successful release.
@@ -84,6 +85,48 @@ unsigned 64-bit integers, not floating-point numbers.
   replacement or the five-second deadline from acceptance clears the binding
   and any pending offer or pin. Withdrawal cannot revoke bytes already mapped.
   At most 32 reader definitions and 32 simultaneous connections are supported.
+
+## Root-controlled reader membership
+
+Use a fresh directory and `demo/hub/membership.edict` instead of
+`independent.edict` in the two-terminal example. Wait for `reader_committed`
+with `operation: reader_add`, not just `listening`. In the second terminal:
+
+```sh
+./build/edict/edict --hub-join "$hub" guest
+./build/edict/edict --hub-join "$hub" viewer
+# Wait for reader_committed with operation reader_remove.
+./build/edict/edict --hub-join "$hub" guest    # denied, exit 1
+./build/edict/edict --hub-join "$hub" viewer   # succeeds and stops the demo
+```
+
+The producer reports completion events. Only the root's `on.complete` can
+return a membership decision, such as
+`{"action":"reader_add","id":"guest","request_id":"open-guest"}` or
+`{"action":"reader_remove","id":"guest","request_id":"close-guest"}`.
+The root's `on.reader_committed` receives the durable receipt and must return
+`none` or `stop`. A worker or reader cannot issue these commands directly.
+
+- A stable topology `request_id` binds the approved routes. `readers` are
+  initially enabled; `reader_candidates` are initially disabled. The two
+  lists must have distinct names and share the 32-entry limit. The listener
+  can answer status even when all declared readers are disabled. A change can
+  only enable or disable an approved route, never supply a new producer or op.
+- Removal closes a pending or active session, withdraws its offer or pin and
+  blocks new joins before acknowledgment. It cannot erase a prior mapping.
+  Re-adding with a new request ID allows a fresh registration only.
+- Use a distinct change ID per transition within a topology. A retry returns
+  the original epoch/revision without reapplying the action, even after an
+  opposite change. Reusing an ID for another name or operation, or requesting
+  an invalid transition, fails the root program. On a second launch of this
+  demo in the same directory, **both** guest attempts are denied: the original
+  add receipt does not undo the later removal. Both viewer reads still work.
+- The first change upgrades `catalog.json` to version 2 so older supervisors
+  cannot ignore removals. `state.readers` lists enabled definitions; `state.live`
+  lists current attachments. Preserve `reader_changes` and the referenced
+  `coordination/<epoch>/reader-<revision>.json` files. The directory retains
+  up to 1024 changes without eviction. Only the same verified topology restores
+  its changes. A distinct installation ID starts a separate policy history.
 
 ## Supervisor restarts and topology receipts
 

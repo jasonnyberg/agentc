@@ -19,7 +19,10 @@ public:
     HubReaders(HubDirectory& store, root1::Root1ResourceBroker& broker, HubPublications& publications)
         : store_(store), broker_(broker), publications_(publications) {}
     ~HubReaders();
-    void configure(const Json& rules, const std::set<std::string>& managed);
+    void configure(const Json& rules, const std::set<std::string>& managed, bool enabled = true);
+    void restoreMembership();
+    void setEnabled(const std::string& id, bool enabled);
+    Json definitions() const;
     bool start(int epoll);
     void closeAll();
     void producerDetached(const std::string& producer);
@@ -44,7 +47,7 @@ private:
         uint32_t layer = 0;
         uint64_t version = 0, producer = 0;
     };
-    struct Rule { std::string from, op; };
+    struct Rule { std::string from, op; bool initial, enabled; };
     void acceptPeer(uint64_t& nextIncarnation);
     void drop(uint64_t incarnation, bool commit, Fd* reply = nullptr);
     HubDirectory& store_;

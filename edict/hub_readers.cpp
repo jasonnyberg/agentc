@@ -29,16 +29,43 @@ bool sendTo(const Channel& channel, const Json& packet, const std::vector<int>& 
 
 HubReaders::~HubReaders() { closeAll(); }
 
-void HubReaders::configure(const Json& rules, const std::set<std::string>& managed) {
-    if (!rules.is_array() || rules.size() > maxPeers) throw std::runtime_error("invalid hub readers");
+void HubReaders::configure(const Json& rules, const std::set<std::string>& managed, bool enabled) {
+    if (!rules.is_array() || rules.size() + rules_.size() > maxPeers) throw std::runtime_error("invalid hub readers");
     for (const auto& def : rules) {
         const auto name = def.at("id").get<std::string>();
-        Rule rule{def.at("from"), def.at("op")};
+        Rule rule{def.at("from"), def.at("op"), enabled, enabled};
         if (def.size() != 3 || !HubDirectory::validId(name) || managed.count(name) ||
             !managed.count(rule.from) || !HubDirectory::validId(rule.op) ||
             rule.from.size() + rule.op.size() + 10 > root1::kMailboxInlineBytes ||
             !rules_.emplace(name, rule).second) throw std::runtime_error("invalid reader policy");
     }
+}
+
+void HubReaders::restoreMembership() {
+    if (!peers_.empty()) throw std::logic_error("cannot restore membership with live readers");
+    for (auto& [id, rule] : rules_) rule.enabled = rule.initial;
+    for (const auto& change : store_.readerChanges())
+        setEnabled(change.at("id"), change.at("operation") == "reader_add");
+}
+
+void HubReaders::setEnabled(const std::string& id, bool enabled) {
+    auto rule = rules_.find(id);
+    if (rule == rules_.end() || rule->second.enabled == enabled)
+        throw std::runtime_error("invalid reader membership transition");
+    rule->second.enabled = enabled;
+    if (enabled) return;
+    // Fence even an accepted client that has not yet confirmed its inbox.
+    for (auto it = peers_.begin(); it != peers_.end();) {
+        if (it->second.id == id) drop((it++)->first, false);
+        else ++it;
+    }
+}
+
+Json HubReaders::definitions() const {
+    auto result = Json::array();
+    for (const auto& [id, rule] : rules_)
+        if (rule.enabled) result.push_back({{"id", id}, {"from", rule.from}, {"op", rule.op}});
+    return result;
 }
 
 bool HubReaders::start(int epoll) {
@@ -128,7 +155,7 @@ void HubReaders::appendLive(Json& live) const {
 uint64_t HubReaders::destination(const std::string& producer, const std::string& target,
                                  const std::string& op, uint64_t incarnation) const {
     auto rule = rules_.find(target);
-    if (rule == rules_.end() || rule->second.from != producer || rule->second.op != op) return 0;
+    if (rule == rules_.end() || !rule->second.enabled || rule->second.from != producer || rule->second.op != op) return 0;
     auto it = peers_.find(incarnation);
     if (it == peers_.end() || it->second.id != target || it->second.phase != Phase::Waiting) return 0;
     return incarnation;
@@ -179,7 +206,8 @@ void HubReaders::handle(uint64_t event, uint32_t flags, uint64_t& next, const No
         if (kind != "register" || frame.size() != 5 || !frame.contains("id") || !frame.at("id").is_string())
             return reject("denied");
         const auto name = frame.at("id").get<std::string>();
-        if (!rules_.count(name)) return reject("denied");
+        auto rule = rules_.find(name);
+        if (rule == rules_.end() || !rule->second.enabled) return reject("denied");
         for (const auto& [id, other] : peers_) if (other.id == name) return reject("busy");
         peer.id = name;
         // The sole reader advances its private ring head. Seal the extent
