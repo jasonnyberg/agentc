@@ -15,38 +15,14 @@
 
 #include "listree.h"
 #include "../core/cursor.h"
+#include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <unordered_set>
 #include <cstdio>
 #include <utility>
 
 namespace agentc {
-
-namespace {
-
-CPtr<CLL<ListreeValue>> createTraversalQueue() {
-    SlabId sid = Allocator<CLL<ListreeValue>>::getAllocator().allocate();
-    return CPtr<CLL<ListreeValue>>(sid);
-}
-
-void enqueueTraversalValue(CPtr<CLL<ListreeValue>>& queue, CPtr<ListreeValue> value) {
-    if (!queue || !value) return;
-    SlabId nodeSid = Allocator<CLL<ListreeValue>>::getAllocator().allocate();
-    CPtr<CLL<ListreeValue>> node(nodeSid);
-    node->data = value;
-    queue->store(node, true);
-}
-
-CPtr<ListreeValue> dequeueTraversalValue(CPtr<CLL<ListreeValue>>& queue) {
-    if (!queue) return nullptr;
-    CPtr<CLL<ListreeValue>> node = &queue->get(true);
-    if (!node || !node->data) return nullptr;
-    CPtr<ListreeValue> value = node->data;
-    queue->remove(true);
-    return value;
-}
-
-} // namespace
 
 //////////////////////////////////////////////////
 // TraversalVisitState Implementation
@@ -88,21 +64,17 @@ std::ostream& operator<<(std::ostream& os, const ListreeValueRef& ltvr) { os << 
 // ListreeItem Implementation
 //////////////////////////////////////////////////
 
-ListreeItem::ListreeItem() : name("") {
-    SlabId sid = Allocator<CLL<ListreeValueRef>>::getAllocator().allocate();
-    values = CPtr<CLL<ListreeValueRef>>(sid);
+ListreeItem::ListreeItem() : ListreeItem("") {}
+ListreeItem::ListreeItem(const std::string& name)
+    : name(name), values(CPtr<CLL<ListreeValueRef>>::make()) {}
+ListreeItem::~ListreeItem() {
+    if (values) values->clearRing();
 }
-ListreeItem::ListreeItem(const std::string& name) : name(name) {
-    SlabId sid = Allocator<CLL<ListreeValueRef>>::getAllocator().allocate();
-    values = CPtr<CLL<ListreeValueRef>>(sid);
-}
-ListreeItem::~ListreeItem() {}
 CPtr<ListreeValueRef> ListreeItem::addValue(CPtr<ListreeValue>& value, bool atEnd) {
-    CPtr<ListreeValueRef> ref;
-    { SlabId refSid = Allocator<ListreeValueRef>::getAllocator().allocate(value); ref = CPtr<ListreeValueRef>(refSid); }
+    auto ref = CPtr<ListreeValueRef>::make(value);
     if (values) {
-        CPtr<CLL<ListreeValueRef>> node;
-        { SlabId nodeSid = Allocator<CLL<ListreeValueRef>>::getAllocator().allocate(); node = CPtr<CLL<ListreeValueRef>>(nodeSid); node->data = ref; }
+        auto node = CPtr<CLL<ListreeValueRef>>::make();
+        node->data = ref;
         values->store(node, atEnd);
     }
     return ref;
@@ -112,7 +84,7 @@ CPtr<ListreeValue> ListreeItem::getValue(bool pop, bool fromEnd) {
     CPtr<CLL<ListreeValueRef>> current = &values->get(fromEnd);
     if (!current || !current->data) return nullptr;
     CPtr<ListreeValue> value = current->data->getValue();
-    if (pop) values->remove(fromEnd);
+    if (pop) values->erase(fromEnd);
     return value;
 }
 void ListreeItem::forEachValue(const std::function<void(CPtr<ListreeValue>&)>& callback, bool forward) {
@@ -185,67 +157,58 @@ void ListreeValue::setReadOnly(bool recursive) {
 
 void ListreeValue::initContainer() {
     if (isListMode()) {
-        if (!list) {
-            SlabId sid = Allocator<CLL<ListreeValueRef>>::getAllocator().allocate();
-            list = CPtr<CLL<ListreeValueRef>>(sid);
-        }
-    } else {
-        if (!tree) {
-            SlabId sid = Allocator<AATree<ListreeItem>>::getAllocator().allocate();
-            tree = CPtr<AATree<ListreeItem>>(sid);
-        }
-    }
+        if (!list) list = CPtr<CLL<ListreeValueRef>>::make();
+    } else if (!tree) tree = CPtr<AATree<ListreeItem>>::make();
 }
 ListreeValue::ListreeValue() : list(nullptr), tree(nullptr), flags(LtvFlags::Null), pinnedCount(0) { 
     payload.ext.ptr = nullptr;
     payload.ext.length = 0;
     initContainer(); 
 }
-ListreeValue::ListreeValue(void* data, size_t length, LtvFlags flags) 
+namespace {
+thread_local bool privatePayloads = false;
+}
+
+ScopedPrivatePayloads::ScopedPrivatePayloads()
+    : previous_(std::exchange(privatePayloads, true)) {}
+ScopedPrivatePayloads::~ScopedPrivatePayloads() { privatePayloads = previous_; }
+
+ListreeValue::ListreeValue(void* data, size_t length, LtvFlags flags)
     : list(nullptr), tree(nullptr), flags(flags), pinnedCount(0) {
-    bool wantsCopy = ((flags & LtvFlags::Duplicate) != LtvFlags::None) || ((flags & LtvFlags::Free) != LtvFlags::None);
-    if (length > 0 && length <= 15 && wantsCopy) {
-        this->flags = static_cast<LtvFlags>(static_cast<int>(this->flags) & ~(static_cast<int>(LtvFlags::Duplicate) | static_cast<int>(LtvFlags::Free))) | LtvFlags::Immediate;
-        if (data) memcpy(this->payload.sso.bytes, data, length); else memset(this->payload.sso.bytes, 0, length);
-        this->payload.sso.length = static_cast<uint8_t>(length);
-    } else if (length > 0) {
-        if (wantsCopy) {
-            SlabId blobId = BlobAllocator::getAllocator().allocate(data, length);
-            this->payload.ext.ptr = nullptr;
-            memcpy(&this->payload.ext.ptr, &blobId, sizeof(SlabId));
-            this->flags = static_cast<LtvFlags>(static_cast<int>(this->flags) & ~(static_cast<int>(LtvFlags::Duplicate) | static_cast<int>(LtvFlags::Free))) | LtvFlags::SlabBlob;
-        } else { 
-            this->payload.ext.ptr = data; 
-        }
-        this->payload.ext.length = length;
-    } else { this->payload.ext.ptr = nullptr; this->payload.ext.length = 0; }
     initContainer();
-}
-ListreeValue::ListreeValue(const std::string& str, LtvFlags flags) 
-    : list(nullptr), tree(nullptr), flags(flags | LtvFlags::Duplicate), pinnedCount(0) {
-    size_t len = str.length();
-    if (len > 0 && len <= 15) {
-        this->flags = static_cast<LtvFlags>(static_cast<int>(this->flags) & ~(static_cast<int>(LtvFlags::Duplicate) | static_cast<int>(LtvFlags::Free))) | LtvFlags::Immediate;
-        memcpy(this->payload.sso.bytes, str.c_str(), len);
-        this->payload.sso.length = static_cast<uint8_t>(len);
-    } else if (len > 0) {
-        SlabId blobId = BlobAllocator::getAllocator().allocate(str.data(), len);
-        this->payload.ext.ptr = nullptr;
-        memcpy(&this->payload.ext.ptr, &blobId, sizeof(SlabId));
-        this->flags = static_cast<LtvFlags>(static_cast<int>(this->flags) & ~(static_cast<int>(LtvFlags::Duplicate) | static_cast<int>(LtvFlags::Free))) | LtvFlags::SlabBlob;
-        this->payload.ext.length = len;
-    } else {
-        // Empty string: use SSO with length 0. Do NOT set LtvFlags::Null —
-        // an empty string is a distinct value from null.
-        this->flags = static_cast<LtvFlags>(
-            (static_cast<int>(this->flags) & ~(static_cast<int>(LtvFlags::Duplicate) | static_cast<int>(LtvFlags::Free)))
-            | static_cast<int>(LtvFlags::Immediate));
-        this->payload.sso.bytes[0] = 0;
-        this->payload.sso.length = 0;
+    if ((flags & LtvFlags::Free) == LtvFlags::None) {
+        payload.ext.ptr = length ? data : nullptr;
+        payload.ext.length = length;
+        return;
     }
-    initContainer();
+    this->flags = flags & ~LtvFlags::Free;
+    if (length <= sizeof(payload.sso.bytes)) {
+        this->flags = this->flags | LtvFlags::Immediate;
+        payload.sso.bytes[0] = 0;
+        if (data) std::memcpy(payload.sso.bytes, data, length);
+        else std::memset(payload.sso.bytes, 0, length);
+        payload.sso.length = static_cast<uint8_t>(length);
+        return;
+    }
+    payload.ext.length = length;
+    if (privatePayloads && Allocator<ListreeValue>::getAllocator().slabBackingPolicy() == ArenaSlabBackingPolicy::Heap) {
+        // This buffer may outlive the turn if the workspace retains its value.
+        payload.ext.ptr = std::malloc(length);
+        if (!payload.ext.ptr) throw std::bad_alloc();
+        if (data) std::memcpy(payload.ext.ptr, data, length);
+        else std::memset(payload.ext.ptr, 0, length);
+        this->flags = this->flags | LtvFlags::Duplicate;
+    } else {
+        SlabId blobId = BlobAllocator::getAllocator().allocate(data, length);
+        payload.ext.ptr = nullptr;
+        std::memcpy(&payload.ext.ptr, &blobId, sizeof(SlabId));
+        this->flags = this->flags | LtvFlags::SlabBlob;
+    }
 }
+ListreeValue::ListreeValue(const std::string& str, LtvFlags flags)
+    : ListreeValue(const_cast<char*>(str.data()), str.size(), flags | LtvFlags::Duplicate) {}
 ListreeValue::~ListreeValue() { 
+    if (list) list->clearRing();
     if ((flags & LtvFlags::Iterator) != LtvFlags::None && payload.ext.ptr) {
         delete static_cast<Cursor*>(payload.ext.ptr);
         payload.ext.ptr = nullptr;
@@ -263,16 +226,14 @@ CPtr<ListreeItem> ListreeValue::find(const std::string& name, bool insert) {
     }
     if (!tree) {
         if (insert) {
-            SlabId sid = Allocator<AATree<ListreeItem>>::getAllocator().allocate();
-            tree = CPtr<AATree<ListreeItem>>(sid);
+            tree = CPtr<AATree<ListreeItem>>::make();
         } else {
             return nullptr;
         }
     }
     CPtr<AATree<ListreeItem>> node = tree->find(name);
     if (!node && insert) {
-        CPtr<ListreeItem> item;
-        { SlabId itemSid = Allocator<ListreeItem>::getAllocator().allocate(name); item = CPtr<ListreeItem>(itemSid); }
+        auto item = CPtr<ListreeItem>::make(name);
         tree->add(name, item);
         node = tree->find(name);
     }
@@ -305,10 +266,9 @@ CPtr<ListreeValueRef> ListreeValue::put(CPtr<ListreeValue> value, bool atEnd) {
         LISTREE_DEBUG_WARNING() << "put: write refused on read-only ListreeValue";
         return nullptr;
     }
-    CPtr<ListreeValueRef> ref;
-    { SlabId refSid = Allocator<ListreeValueRef>::getAllocator().allocate(value); ref = CPtr<ListreeValueRef>(refSid); }
-    CPtr<CLL<ListreeValueRef>> node;
-    { SlabId nodeSid = Allocator<CLL<ListreeValueRef>>::getAllocator().allocate(); node = CPtr<CLL<ListreeValueRef>>(nodeSid); node->data = ref; }
+    auto ref = CPtr<ListreeValueRef>::make(value);
+    auto node = CPtr<CLL<ListreeValueRef>>::make();
+    node->data = ref;
     list->store(node, atEnd);
     
     return ref;
@@ -323,7 +283,7 @@ CPtr<ListreeValue> ListreeValue::get(bool pop, bool fromEnd) {
     CPtr<CLL<ListreeValueRef>> current = &list->get(fromEnd);
     if (!current || !current->data) return nullptr;
     CPtr<ListreeValue> value = current->data->getValue();
-    if (pop) list->remove(fromEnd);
+    if (pop) list->erase(fromEnd);
     return value;
 }
 
@@ -388,8 +348,13 @@ CPtr<ListreeValue> ListreeValue::copy(int maxDepth, void* ctx_ptr) const {
                 (static_cast<int>(flags) & ~(static_cast<int>(LtvFlags::SlabBlob) | static_cast<int>(LtvFlags::Immediate) | static_cast<int>(LtvFlags::Free)))
                 | static_cast<int>(LtvFlags::Duplicate));
         }
-        SlabId sid = Allocator<ListreeValue>::getAllocator().allocate(getData(), getLength(), copyFlags);
-        res = CPtr<ListreeValue>(sid);
+        if ((flags & LtvFlags::Iterator) != LtvFlags::None && getData()) {
+            auto cursor = std::make_unique<Cursor>(*static_cast<Cursor*>(getData()));
+            res = CPtr<ListreeValue>::make(cursor.get(), getLength(), copyFlags);
+            cursor.release(); // each iterator owns its cursor
+        } else {
+            res = CPtr<ListreeValue>::make(getData(), getLength(), copyFlags);
+        }
     }
     if (maxDepth == 0) return res;
 
@@ -432,15 +397,22 @@ void ListreeValue::traverse(const std::function<void(CPtr<ListreeValue>)>& callb
     if (context->is_active(sid) || context->is_seen(sid)) return;
     bool forward = (options.direction == TraversalDirection::Forward);
     if (options.order == TraversalOrder::BreadthFirst) {
-        CPtr<CLL<ListreeValue>> queue = createTraversalQueue();
-        enqueueTraversalValue(queue, startNode);
-        while (true) {
-            CPtr<ListreeValue> current = dequeueTraversalValue(queue);
-            if (!current) break;
+        std::deque<CPtr<ListreeValue>> queue{startNode};
+        while (!queue.empty()) {
+            auto current = std::move(queue.front());
+            queue.pop_front();
             SlabId curSid = current.getSlabId(); if (context->is_seen(curSid)) continue;
             context->mark_seen(curSid); callback(current);
-            if (current->isListMode()) { current->forEachList([&](CPtr<ListreeValueRef>& ref) { if (ref && ref->getValue()) { CPtr<ListreeValue> child = ref->getValue(); if (!context->is_seen(child.getSlabId())) enqueueTraversalValue(queue, child); } }, forward); } 
-            else { current->forEachTree([&](const std::string&, CPtr<ListreeItem>& item) { if (item) item->forEachValue([&](CPtr<ListreeValue>& val) { if (val && !context->is_seen(val.getSlabId())) enqueueTraversalValue(queue, val); }, forward); }, forward); }
+            auto enqueue = [&](CPtr<ListreeValue> child) {
+                if (child && !context->is_seen(child.getSlabId())) queue.push_back(std::move(child));
+            };
+            if (current->isListMode()) {
+                current->forEachList([&](CPtr<ListreeValueRef>& ref) { if (ref) enqueue(ref->getValue()); }, forward);
+            } else {
+                current->forEachTree([&](const std::string&, CPtr<ListreeItem>& item) {
+                    if (item) item->forEachValue(enqueue, forward);
+                }, forward);
+            }
         }
     } else {
         context->mark_seen(sid); context->mark_active(sid); callback(startNode);
@@ -665,21 +637,19 @@ bool ListreeStaticMountRegistry::active(uint64_t mountId) const {
     return it != mounts_.end() && it->second.lease.active();
 }
 
-CPtr<ListreeValue> createNullValue() { CPtr<ListreeValue> res; { SlabId sid = Allocator<ListreeValue>::getAllocator().allocate(nullptr, 0, LtvFlags::Null); res = CPtr<ListreeValue>(sid); } return res; }
-CPtr<ListreeValue> createListValue() { CPtr<ListreeValue> res; { SlabId sid = Allocator<ListreeValue>::getAllocator().allocate(nullptr, 0, LtvFlags::List); res = CPtr<ListreeValue>(sid); } return res; }
-CPtr<ListreeValue> createStringValue(const std::string& str, LtvFlags flags) { CPtr<ListreeValue> res; { SlabId sid = Allocator<ListreeValue>::getAllocator().allocate(str, flags); res = CPtr<ListreeValue>(sid); } return res; }
-CPtr<ListreeValue> createBinaryValue(const void* data, size_t length) { 
-    CPtr<ListreeValue> res; 
-    { SlabId sid = Allocator<ListreeValue>::getAllocator().allocate(const_cast<void*>(data), length, LtvFlags::Free | LtvFlags::Binary); res = CPtr<ListreeValue>(sid); } 
-    return res; 
+CPtr<ListreeValue> createNullValue() { return CPtr<ListreeValue>::make(nullptr, 0, LtvFlags::Null); }
+CPtr<ListreeValue> createListValue() { return CPtr<ListreeValue>::make(nullptr, 0, LtvFlags::List); }
+CPtr<ListreeValue> createStringValue(const std::string& str, LtvFlags flags) {
+    return CPtr<ListreeValue>::make(str, flags);
+}
+CPtr<ListreeValue> createBinaryValue(const void* data, size_t length) {
+    return CPtr<ListreeValue>::make(const_cast<void*>(data), length, LtvFlags::Duplicate | LtvFlags::Binary);
 }
 
 CPtr<ListreeValue> createCursorValue(Cursor* cursor) {
-    CPtr<ListreeValue> res;
     // We pass the cursor pointer directly. The ListreeValue destructor will delete it.
     // We do NOT use LtvFlags::Duplicate, because we want to take ownership of the pointer.
-    { SlabId sid = Allocator<ListreeValue>::getAllocator().allocate(cursor, sizeof(Cursor), LtvFlags::Iterator); res = CPtr<ListreeValue>(sid); }
-    return res;
+    return CPtr<ListreeValue>::make(cursor, sizeof(Cursor), LtvFlags::Iterator);
 }
 
 void addNamedItem(CPtr<ListreeValue>& ltv, const std::string& name, CPtr<ListreeValue> value) {

@@ -61,7 +61,8 @@ python3 -B demo/hub/benchmark.py --runs 3 --messages 2000 --batches 100 --idle 1
 Use `--binary PATH` to select another kernel or `--cases relay ring8 rpc mapped slow`
 to select individual workloads. `hub_benchmark_smoke` exercises the same checks
 with small counts under CTest when Python is available. It sets no rate target.
-See [the measured Release baseline](baseline-7a.md).
+See [the original Release baseline](baseline-7a.md) and the
+[worker memory follow-up](#worker-memory-check).
 
 - `relay`: one 16-byte token between two workers using one-way send grants.
   `ring8`: eight workers in a ring, each starting one token. Each accepted hop
@@ -92,6 +93,40 @@ See [the measured Release baseline](baseline-7a.md).
   drains. Scheduling counts are a wakeup proxy, not kernel wakeup tracing.
   The shutdown reader registers **after** measurement. The closed-loop cases
   are not overload tests; use the separate saturation check below.
+
+## Worker memory check
+
+Run these separately, without restarting the VM between events:
+
+```sh
+cmake --build build-release --target hub_turn_memory edict
+build-release/demo/hub_turn_memory
+python3 -B demo/hub/benchmark.py --cases rpc --messages 6000 --runs 1 --timeout 120
+python3 -B demo/hub/benchmark.py --runs 1 --messages 2000 --batches 100 --idle 1 --timeout 120
+```
+
+The [2026-12-30 follow-up](retention-7a.json) records one Release run per
+case, not new performance medians. The isolated VM maintained 303 live values
+and 291 items through 1,000 verified replies and returned both counts to zero
+on destruction. It used no snapshot blob bytes: private service payloads
+larger than 15 bytes are owned by their values, not the append-only snapshot
+arena. They can survive a turn if deliberately retained in the workspace.
+
+Combined worker PSS, excluding the supervisor, in MiB:
+
+| Workload | Warm | Middle | End |
+|---|---:|---:|---:|
+| 6,000 RPC pairs, before | 19.94 | 213.29 | 406.66 |
+| 6,000 RPC pairs, after | 13.06 | 13.06 | 13.02 |
+| 2,000 relay messages | 13.14 | 13.14 | 13.10 |
+| 2,000 eight-worker ring messages | 36.03 | 36.04 | 36.01 |
+| 2,000 RPC pairs | 13.07 | 13.07 | 13.03 |
+| 100 mapped batches | 12.98 | 13.15 | 12.94 |
+| 100 slow-reader batches | 13.21 | 13.21 | 13.19 |
+
+Use the exact live-slot checks in `HubProgramTest` for regression testing,
+not a fixed PSS threshold. These runs exercise bounded workspaces, not
+unbounded user histories or arbitrary cyclic application graphs.
 
 ## Whole-service backpressure check
 

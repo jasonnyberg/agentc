@@ -93,8 +93,10 @@ struct HubProgram::Impl {
     }
 };
 
-HubProgram::HubProgram(const std::string& source, const json& seed)
-    : impl_(std::make_unique<Impl>(source, seed)) {}
+HubProgram::HubProgram(const std::string& source, const json& seed) {
+    ScopedPrivatePayloads payloads;
+    impl_ = std::make_unique<Impl>(source, seed);
+}
 
 HubProgram::~HubProgram() = default;
 
@@ -118,6 +120,7 @@ json HubProgram::topology() const {
 }
 
 json HubProgram::turn(const json& event) {
+    ScopedPrivatePayloads payloads;
     if (!impl_) throw std::runtime_error("hub: failed program");
     auto kind = event.find("kind");
     if (kind == event.end() || !kind->is_string()) throw std::runtime_error("hub: missing event kind");

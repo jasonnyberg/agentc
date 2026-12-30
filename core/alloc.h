@@ -627,10 +627,20 @@ public:
     }
 };
 
+// Allocators whose constructors and destructors recursively acquire one
+// another must share a lock. Unrelated types keep independent locks.
+template<typename T>
+struct AllocatorLock {
+    static std::recursive_mutex& get() {
+        static std::recursive_mutex mutex;
+        return mutex;
+    }
+};
+
 template<typename T>
 class Allocator {
 private:
-    mutable std::recursive_mutex mutex_;
+    std::recursive_mutex& mutex_ = AllocatorLock<T>::get();
 
     struct Slab {
         size_t count = 0;
@@ -1720,6 +1730,16 @@ public:
     static CPtr<T> adoptRaw(const SlabId& other) {
         return CPtr<T>(AdoptRawSlabIdTag{}, other);
     }
+
+    // On the heap, transfer allocate()'s initial reference to the caller.
+    // A file-backed arena keeps its reference across detach/reattach.
+    template<typename... Args>
+    static CPtr make(Args&&... args) {
+        auto& allocator = Allocator<T>::getAllocator();
+        auto sid = allocator.allocate(std::forward<Args>(args)...);
+        return allocator.slabBackingPolicy() == ArenaSlabBackingPolicy::MmapFile
+            ? CPtr(sid) : adoptRaw(sid);
+    }
     
     CPtr(const CPtr<T> &other) : CPtr(other.slabId) {}
     
@@ -1729,21 +1749,19 @@ public:
 
     CPtr& operator=(const CPtr<T> &other) {
         if (this != &other) {
-            if (Allocator<T>::getAllocator().valid(slabId)) {
-                Allocator<T>::getAllocator().modrefs(slabId, -1);
-            }
-            slabId = Allocator<T>::getAllocator().tryRetain(other.slabId) ? other.slabId : SlabId();
+            // The incoming reference can itself be inside the outgoing object.
+            // Retain it first, then let the temporary release the old object,
+            // including its destructor and allocator bookkeeping at zero refs.
+            CPtr replacement(other);
+            std::swap(slabId, replacement.slabId);
         }
         return *this;
     }
 
     CPtr& operator=(CPtr<T> &&other) noexcept {
         if (this != &other) {
-            if (Allocator<T>::getAllocator().valid(slabId)) {
-                Allocator<T>::getAllocator().deallocate(slabId);
-            }
-            slabId = other.slabId;
-            other.slabId = SlabId();
+            CPtr replacement(std::move(other));
+            std::swap(slabId, replacement.slabId);
         }
         return *this;
     }

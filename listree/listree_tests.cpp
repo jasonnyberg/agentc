@@ -520,6 +520,57 @@ TEST(ReadOnlyTest, CursorRemoveRefusesRecursiveFrozenTree) {
     EXPECT_EQ(toJson(root), "{\"a\":\"1\"}");
 }
 
+TEST(ReadOnlyTest, MutableHistoryCanDropAFrozenAlias) {
+    auto root = createNullValue();
+    auto frozen = createStringValue("immutable input");
+    frozen->setReadOnly(true);
+    addNamedItem(root, "key", createStringValue("older"));
+    addNamedItem(root, "key", frozen);
+    Cursor cursor(root);
+    ASSERT_TRUE(cursor.resolve("key"));
+    ASSERT_TRUE(cursor.removeHeadOnly());
+    EXPECT_EQ(valueText(cursor.getValue()), "older");
+    EXPECT_TRUE(frozen->isReadOnly());
+    EXPECT_EQ(valueText(frozen), "immutable input");
+}
+
+TEST(ListreeLifetimeTest, IteratorCopySurvivesRemovalOfItsHistoryEntry) {
+    const auto before = activeListreeLiveSlotCountForTest();
+    {
+        auto root = createNullValue();
+        addNamedItem(root, "key", createStringValue("first"));
+        addNamedItem(root, "key", createStringValue("second"));
+        Cursor cursor(root);
+        ASSERT_TRUE(cursor.resolve("*key"));
+        auto copy = cursor.getValue()->copy();
+        ASSERT_NE(copy->getData(), cursor.getValue()->getData());
+        cursor.reset(root);
+        auto* iter = static_cast<Cursor*>(copy->getData());
+        // History iterates oldest first; remove that end while it is held.
+        ASSERT_EQ(valueText(iter->getValue()), "first");
+        ASSERT_EQ(valueText(root->popItemValue(root->find("key"), true)), "first");
+        EXPECT_EQ(valueText(iter->getValue()), "first");
+        EXPECT_FALSE(iter->next());
+    }
+    EXPECT_EQ(activeListreeLiveSlotCountForTest(), before);
+}
+
+TEST(ListreeLifetimeTest, PrivatePayloadCopiesOutliveTheScopeAndDoNotChangeSnapshotStorage) {
+    const std::string text(4096, 's');
+    CPtr<ListreeValue> copy;
+    {
+        ScopedPrivatePayloads outer;
+        { ScopedPrivatePayloads nested; }
+        auto value = createStringValue(text);
+        EXPECT_EQ(value->getFlags() & LtvFlags::SlabBlob, LtvFlags::None);
+        copy = value->copy();
+        ASSERT_NE(copy->getData(), value->getData());
+    }
+    EXPECT_EQ(valueText(copy), text);
+    auto regular = createStringValue(text);
+    EXPECT_NE(regular->getFlags() & LtvFlags::SlabBlob, LtvFlags::None);
+}
+
 TEST(ReadOnlyTest, CursorRemoveHeadOnlyRefusesRecursiveFrozenHistory) {
     CPtr<ListreeValue> root = createNullValue();
     addNamedItem(root, "a", createStringValue("first"));

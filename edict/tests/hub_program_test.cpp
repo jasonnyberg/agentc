@@ -1,5 +1,6 @@
 // This file is part of AgentC. SPDX-License-Identifier: LGPL-3.0-or-later
 #include "edict/hub_program.h"
+#include "listree/listree.h"
 
 #include <gtest/gtest.h>
 
@@ -92,6 +93,47 @@ TEST(HubProgramTest, DataIsNotSourceAndWorkspaceIsPrivate) {
     EXPECT_THROW(a.topology(), std::runtime_error);
 }
 
+json liveStorage() {
+    return {{"values", Allocator<ListreeValue>::getAllocator().getStats().liveSlotCount},
+            {"items", Allocator<ListreeItem>::getAllocator().getStats().liveSlotCount},
+            {"refs", Allocator<ListreeValueRef>::getAllocator().getStats().liveSlotCount},
+            {"links", Allocator<CLL<ListreeValueRef>>::getAllocator().getStats().liveSlotCount},
+            {"trees", Allocator<AATree<ListreeItem>>::getAllocator().getStats().liveSlotCount},
+            {"traversal", Allocator<CLL<ListreeValue>>::getAllocator().getStats().liveSlotCount},
+            {"blob_bytes", BlobAllocator::getAllocator().getBlobStats().usedBytes}};
+}
+
+TEST(HubProgramTest, ReclaimsTurnStorageAndReplacedWorkspaceValues) {
+    const auto initial = liveStorage();
+    {
+        const std::string source = R"(
+            seed.text @workspace.saved
+            [ {"action":"reply"} @result
+              workspace.saved @result.payload
+              workspace < event.payload /@saved > /
+              result ] @on.message
+        )";
+        const std::string seed(256, 's');
+        HubProgram first(source, {{"text", seed}});
+        HubProgram second(source, {{"text", seed}});
+        auto send = [](HubProgram& service, const std::string& bytes) {
+            return service.turn({{"kind", "message"}, {"payload", bytes}, {"nested", json::array({bytes, "ok"})}}).at("payload");
+        };
+        std::string previous(4096, 'a');
+        ASSERT_EQ(send(first, previous), seed);
+        const auto warm = liveStorage();
+        for (int i = 0; i < 100; ++i) {
+            std::string next(4096, 'a' + i % 20);
+            ASSERT_EQ(send(first, next), previous);
+            previous = std::move(next);
+        }
+        EXPECT_EQ(liveStorage(), warm);
+        EXPECT_EQ(send(second, "other"), seed);
+        EXPECT_EQ(send(first, "end"), previous);
+    }
+    EXPECT_EQ(liveStorage(), initial);
+}
+
 TEST(HubProgramTest, FrozenSeedCannotBeMutatedThroughAnAlias) {
     HubProgram program(R"(
         [seed.nested < "changed" @label > /
@@ -101,6 +143,7 @@ TEST(HubProgramTest, FrozenSeedCannotBeMutatedThroughAnAlias) {
 }
 
 TEST(HubProgramTest, RejectsLoadAndExecutionFailures) {
+    const auto initial = liveStorage();
     const auto seed = json::object();
     EXPECT_THROW(HubProgram("", seed), std::runtime_error);
     EXPECT_THROW(HubProgram("/on", seed), std::runtime_error);
@@ -120,6 +163,7 @@ TEST(HubProgramTest, RejectsLoadAndExecutionFailures) {
         EXPECT_THROW(program.turn({{"kind", "start"}}), std::runtime_error);
         EXPECT_THROW(program.turn({{"kind", "start"}}), std::runtime_error);
     }
+    EXPECT_EQ(liveStorage(), initial);
 }
 
 TEST(HubProgramTest, DispatchUsesExactDeclaredKindsOnly) {

@@ -942,19 +942,16 @@ void EdictVM::op_REWRITE_REMOVE() {
 
 CPtr<agentc::ListreeValue> EdictVM::makeCodeFrame(const BytecodeBuffer& code) {
     const auto& data = code.getData();
-    void* buf = data.empty() ? nullptr : std::malloc(data.size());
-    if (!buf && !data.empty()) return nullptr;
-    if (buf) std::memcpy(buf, data.data(), data.size());
-    CPtr<agentc::ListreeValue> frame = agentc::createBinaryValue(buf, data.size());
+    // createBinaryValue copies the bytes; an intermediate malloc has no owner.
+    auto frame = agentc::createBinaryValue(data.data(), data.size());
     agentc::addNamedItem(frame, ".code_frame", agentc::createStringValue("1"));
     return frame;
 }
 
 CPtr<agentc::ListreeValue> EdictVM::makeBorrowedCodeFrame(const uint8_t* code, size_t size) {
     if (!code && size > 0) return nullptr;
-    SlabId sid = Allocator<agentc::ListreeValue>::getAllocator().allocate(
+    auto frame = CPtr<agentc::ListreeValue>::make(
         const_cast<uint8_t*>(code), size, agentc::LtvFlags::Binary);
-    CPtr<agentc::ListreeValue> frame(sid);
     agentc::addNamedItem(frame, ".code_frame", agentc::createStringValue("1"));
     agentc::addNamedItem(frame, ".borrowed_static_code", agentc::createStringValue("1"));
     frame->setReadOnly(true);
@@ -1009,9 +1006,8 @@ void EdictVM::writeFrameIp(CPtr<agentc::ListreeValue> frame, int ip) {
     // which lives inline in the slab node. Slab rollback is safe: no destructor
     // side-effect because LtvFlags::Free is absent.
     void* packed = reinterpret_cast<void*>(static_cast<uintptr_t>(static_cast<unsigned int>(ip)));
-    SlabId sid = Allocator<agentc::ListreeValue>::getAllocator().allocate(
+    auto ipVal = CPtr<agentc::ListreeValue>::make(
         packed, sizeof(int), agentc::LtvFlags::Binary);
-    CPtr<agentc::ListreeValue> ipVal(sid);
     item->addValue(ipVal, false);
 }
 

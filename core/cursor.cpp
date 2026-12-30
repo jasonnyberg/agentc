@@ -245,7 +245,7 @@ bool Cursor::next() {
         CPtr<CLL<ListreeValueRef>> nextNode = historyCurrent->lnk[1];
         // If we circle back to the head (sentinel), we are done.
         // Assuming historyHead points to the ListreeItem's values sentinel.
-        if (nextNode == historyHead) return false;
+        if (!nextNode || nextNode == historyHead) return false;
         historyCurrent = nextNode;
         return true;
     }
@@ -530,8 +530,9 @@ bool Cursor::remove() {
 }
 
 bool Cursor::removeHeadOnly() {
-    if (!currentParent || !currentItem) return false;
-    if (mutationTouchesReadOnlyBranch("removeHeadOnly")) return false;
+    // Only the parent binding changes. A mutable workspace may release a
+    // reference to a frozen input without modifying the input itself.
+    if (!currentParent || currentParent->isReadOnly() || !currentItem) return false;
     unpinPath();
     CPtr<ListreeValue> popped = currentParent->popItemValue(currentItem, currentItemFromEnd);
     if (!popped) {

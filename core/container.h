@@ -59,6 +59,27 @@ public:
         node->lnk[0] = node; node->lnk[1] = node; node.modrefs(-1); return *this;
     }
     CLL<T> &pop(bool fwd = true) { CLL<T> &node = *lnk[fwd]; remove(fwd); return node; }
+    // Unlike remove(), erase discards the detached node instead of leaving
+    // it as a reusable one-node ring. Keep an owner until both links are gone.
+    void erase(bool fwd) {
+        auto node = lnk[fwd];
+        if (!node || &*node == this) return;
+        remove(fwd);
+        node->lnk[0] = nullptr;
+        node->lnk[1] = nullptr;
+    }
+    // The owner holds the sentinel. Tear down in one pass without splicing:
+    // a transaction rollback can already have reclaimed the next link.
+    void clearRing() {
+        auto node = std::move(lnk[1]);
+        lnk[0] = nullptr;
+        while (node && &*node != this) {
+            auto next = std::move(node->lnk[1]);
+            node->lnk[0] = nullptr;
+            node.modrefs(-1); // balance store(), while node still owns a ref
+            node = std::move(next);
+        }
+    }
     void forEach(std::function<void(CPtr<T>&)> callback, bool forward = true) {
         CPtr<CLL<T>> start = this; CPtr<CLL<T>> cur = this; int dir = forward ? 1 : 0;
         do { if (cur->data) callback(cur->data); cur = cur->lnk[dir]; } while (cur != start && cur);
@@ -90,11 +111,9 @@ public:
         while (cur) {
             if (nodeName < cur->name) { parent = cur; cur = cur->lnk[0]; dir = 0; }
             else if (nodeName > cur->name) { parent = cur; cur = cur->lnk[1]; dir = 1; }
-            else { if (cur->data) cur->data.modrefs(-1); cur->data = value; return *this; }
+            else { cur->data = value; return *this; }
         }
-        SlabId nSid = Allocator<AATree<T>>::getAllocator().allocate();
-        new (Allocator<AATree<T>>::getAllocator().getPtr(nSid)) AATree<T>();
-        CPtr<AATree<T>> node(nSid); node->name = nodeName; node->data = value;
+        auto node = CPtr<AATree<T>>::make(); node->name = nodeName; node->data = value;
         if (parent) {
             parent->lnk[dir] = node;
         }

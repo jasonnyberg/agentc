@@ -5,7 +5,7 @@
 
 ## Current Focus
 
-**Active**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — [phase 7a measurements](../demo/hub/baseline-7a.md) recorded. Next: worker memory retention. [Directory proposal](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md). The 2026-11 notes below are historical.
+**Active**: [G119 — Root1 broker-driven Edict services](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — [phase 7a memory follow-up](../demo/hub/README.md#worker-memory-check) verified. Next: phase 7b shared code with private bindings. [Directory proposal](./Knowledge/WorkProducts/WP_DirectoryBackedHubSessionsProposal.md). The 2026-11 notes below are historical.
 
 **Scope**: AgentC/J3 is platform-only. Keep downstream applications, backend integrations, adapters and their plans in their own projects. Use synthetic fixtures for platform validation.
 
@@ -54,9 +54,9 @@ No active blockers. Core TinyCC substrate goals G112-G116 are complete; G118 cod
 
 **Project**: AgentC/J3 is an internal-alpha persistent cognition runtime. Edict is the authoritative agent control plane over a C++ persistence/transport/concurrency substrate.
 
-**Current State**: G119 phase 7a baseline recorded. Release medians: 295.45 messages/s on the two-worker relay, 1,376.00 aggregate messages/s on the eight-worker ring, 178.60 RPC pairs/s. 45 Root1 and 129 focused Edict tests passed, development CTest 10/10 and Release benchmark smoke passed (local TinyCC on, install off).
+**Current State**: G119 phase 7a memory follow-up verified. Worker PSS stayed near 13 MiB over 6,000 RPC pairs; 1,000 isolated VM turns showed no live-slot growth. Development CTest 10/10, 130 focused Edict tests, 73 allocator/Root1 tests and Release benchmark smoke passed (local TinyCC on, install off).
 
-**Next Action**: [G119 phase 7a follow-up](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — isolate retained VM allocations using `build-release/demo/hub_turn_memory`. Verify bounded transient state without breaking retained bindings, then rerun `demo/hub/benchmark.py --cases rpc --messages 6000 --runs 1 --timeout 120` before shared-code and fan-out work. The workers grew by about 66 KiB/pair while supervisor memory stayed nearly flat.
+**Next Action**: [G119 phase 7b](./Knowledge/Goals/G119-Root1EdictServiceHub/index.md) — share validated common code across service processes while keeping bindings private. Recheck turn storage and retained state before fan-out work.
 
 **Key Context**:
 - `demo/hub/membership.edict` demonstrates root-only add/remove with topology-scoped receipts. Version 2 catalogs retain reader changes, not sessions. Wait for `reader_committed` rather than `listening` for a change. See `demo/hub/README.md`.

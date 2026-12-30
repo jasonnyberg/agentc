@@ -163,6 +163,30 @@ TEST(CPtrTest, AssignmentAndRefCount) {
     // ptr2's original value (20) should have been deallocated (ref 0)
 }
 
+TEST(CPtrTest, AssignmentFromOwnedMemberReleasesTheOldObjectOnce) {
+    struct Node {
+        explicit Node(int& destroyed) : destroyed(destroyed) {}
+        ~Node() { ++destroyed; }
+        int& destroyed;
+        CPtr<Node> next;
+    };
+    int destroyed = 0;
+    {
+        auto node = CPtr<Node>::make(destroyed);
+        node->next = CPtr<Node>::make(destroyed);
+        node = node->next;
+        ASSERT_TRUE(node);
+        EXPECT_EQ(node.refs(), 1u);
+        EXPECT_EQ(destroyed, 1);
+        node->next = CPtr<Node>::make(destroyed);
+        node = std::move(node->next);
+        ASSERT_TRUE(node);
+        EXPECT_EQ(node.refs(), 1u);
+        EXPECT_EQ(destroyed, 2);
+    }
+    EXPECT_EQ(destroyed, 3);
+}
+
 TEST(CPtrTest, Dereference) {
     struct TestStruct {
         int x;

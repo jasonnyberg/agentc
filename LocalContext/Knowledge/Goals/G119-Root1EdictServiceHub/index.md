@@ -1,6 +1,6 @@
 # G119 — Root1 broker-driven Edict services
 
-**Status**: ACTIVE — phase 7a baseline recorded; worker memory retention needs investigation, 2026-12-30
+**Status**: ACTIVE — phase 7a memory follow-up verified; phase 7b next, 2026-12-30
 
 ## Objective
 
@@ -26,7 +26,7 @@ AgentC/J3 is a secure application platform under development. A root Edict progr
 - [x] Phase 6d: explicitly admitted independent read-only attachment, status, deregistration and reconnect.
 - [x] Phase 6d: root-authorized add/remove of pre-approved reader definitions while running, with durable operation-specific retries.
 - [x] Phase 7a: measure startup, idle behavior, p50/p99 latency, messaging throughput (messages/s), completed request/reply pairs/s, queue pressure, descriptors and pinned bytes across inline, mapped and slow-reader workloads.
-- [ ] Phase 7a follow-up: bound transient VM memory while preserving intentional workspace retention. Repeat the isolated turn probe and long RPC run before transport tuning.
+- [x] Phase 7a follow-up: bound transient VM memory while preserving intentional workspace retention. Repeat the isolated turn probe and long RPC run before transport tuning.
 - [ ] Phase 7b: share validated common code across service processes while retaining different private bindings. Adapt scheduler integration only if required.
 - [ ] Phase 7c: synthetic producer, printer and aggregate service consume one immutable version with independent reader lag measurements.
 
@@ -34,10 +34,17 @@ AgentC/J3 is a secure application platform under development. A root Edict progr
 
 ### 2026-12-30
 
+#### Phase 7a — worker memory follow-up
+
+- Heap factories now transfer the allocator's initial reference, replacement releases the old owner, and Listree tears down circular links. Connected allocators share a recursive lock to avoid opposite lock orders during construction and destruction. File-backed nodes retain arena ownership. Private service payloads no longer append to the snapshot blob arena; code frames copy bytecode without an unowned staging buffer.
+- `HubProgramTest` checks exact live counts after replacing 4 KiB frozen input bindings across turns, keeping a second VM independent, and after load and handler failures. Replacing a binding in a mutable parent releases the alias without writing to the frozen input. No per-turn reset.
+- [Reproduction and results](../../../../demo/hub/README.md#worker-memory-check) · [raw samples](../../../../demo/hub/retention-7a.json). Isolated 1,000-turn probe: 303 values, 291 items, zero snapshot blob bytes throughout; zero live values and items at teardown. Combined worker PSS for 6,000 RPC pairs: 13.06 → 13.06 → 13.02 MiB (warm/middle/end), 220.91 pairs/s in one trial. No net descriptor growth across the long run or five shorter workloads.
+- Development CTest 10/10, Release benchmark smoke, 130 focused Edict tests and 73 allocator/Root1 tests passed. Thread, transaction and cognitive validation tests passed five repetitions. The isolated probe and two focused lifetime/failure tests ran with Clang's preloaded leak detector without a leak report.
+
 #### Phase 7a — platform measurements
 
 - [Release baseline and reproduction](../../../../demo/hub/baseline-7a.md) · [per-trial data](../../../../demo/hub/baseline-7a.json). Three runs per workload. Relay 295.45 messages/s, eight-worker ring 1,376.00 messages/s aggregate, echo 178.60 pairs/s (5.538 ms p50, 7.948 ms p99). Mapped batches 17.64 MiB/s, slow reader 2.24 MiB/s. No inline checkpoints or net FD growth. Idle task scheduling is measured as a wakeup proxy.
-- The 6,000-pair check showed worker PSS growing by about 66 KiB/pair. `hub_turn_memory` reproduced retained values in a single `HubProgram` without transport. Do not claim bounded memory. Isolate short-lived allocations and verify retained state before changing IPC.
+- The original 6,000-pair check showed worker PSS growing by about 66 KiB/pair. `hub_turn_memory` reproduced retained values in a single `HubProgram` without transport. See the follow-up above.
 - 45 Root1 and 129 focused Edict tests passed. Development CTest 10/10 including `hub_benchmark_smoke`; Release smoke passed separately. App-specific goals, plans and dependencies are out of scope.
 
 #### Whole-service backpressure

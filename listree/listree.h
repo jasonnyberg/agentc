@@ -38,6 +38,28 @@ namespace agentc {
 class ListreeValue;
 class ListreeItem;
 class ListreeValueRef;
+} // namespace agentc
+
+// Creating a value allocates its container; discarding a container can
+// release the last reference to a value. Neither lock order is sufficient.
+template<> struct AllocatorLock<agentc::ListreeItem> : AllocatorLock<agentc::ListreeValue> {};
+template<> struct AllocatorLock<agentc::ListreeValueRef> : AllocatorLock<agentc::ListreeValue> {};
+template<> struct AllocatorLock<CLL<agentc::ListreeValueRef>> : AllocatorLock<agentc::ListreeValue> {};
+template<> struct AllocatorLock<AATree<agentc::ListreeItem>> : AllocatorLock<agentc::ListreeValue> {};
+
+namespace agentc {
+
+// Non-persisted VMs can reclaim large payloads with their owning values
+// instead of appending them to the snapshot blob arena. Thread-local, nested.
+class ScopedPrivatePayloads {
+public:
+    ScopedPrivatePayloads();
+    ~ScopedPrivatePayloads();
+    ScopedPrivatePayloads(const ScopedPrivatePayloads&) = delete;
+    ScopedPrivatePayloads& operator=(const ScopedPrivatePayloads&) = delete;
+private:
+    bool previous_;
+};
 
 // TraversalVisitState replaces the old TraversalContext. Instead of storing
 // each visited SlabId in an unordered_set, it uses per-slab bitmaps

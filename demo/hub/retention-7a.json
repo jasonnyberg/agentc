@@ -1,0 +1,522 @@
+{
+  "base_revision": "b4e328a",
+  "build": "Release -O3 -DNDEBUG, GCC 16.2.1, TinyCC on, installation off; working tree with turn ownership fixes",
+  "date": "2026-12-30",
+  "isolated": [
+    {
+      "blob_bytes": 0,
+      "live_items": 291,
+      "live_values": 303,
+      "turns": 0,
+      "vm_active": true
+    },
+    {
+      "blob_bytes": 0,
+      "live_items": 291,
+      "live_values": 303,
+      "turns": 100,
+      "vm_active": true
+    },
+    {
+      "blob_bytes": 0,
+      "live_items": 291,
+      "live_values": 303,
+      "turns": 500,
+      "vm_active": true
+    },
+    {
+      "blob_bytes": 0,
+      "live_items": 291,
+      "live_values": 303,
+      "turns": 1000,
+      "vm_active": true
+    },
+    {
+      "blob_bytes": 0,
+      "live_items": 0,
+      "live_values": 0,
+      "turns": 1000,
+      "vm_active": false
+    }
+  ],
+  "long_run": {
+    "batch_bytes": 262144,
+    "binary": "build-release/edict/edict",
+    "cpu": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "inline_bytes": 16,
+    "kernel": "7.4.0-0.rc7.261218g93204efc930b.57.fc46.x86_64",
+    "machine": "x86_64",
+    "medians": {
+      "rpc": {
+        "checkpoints": 0,
+        "fd_delta": 0,
+        "fds_after": 43,
+        "idle_cpu_ms": 0.0,
+        "idle_cpu_pct": 0.0,
+        "idle_schedules": 0,
+        "idle_seconds": 1.000286607,
+        "max_sampled_queue": 1,
+        "messages_s": 441.81100519022846,
+        "p50_us": 4610.161,
+        "p99_us": 6463.178,
+        "pairs_s": 220.90550259511423,
+        "payload_bytes_s": 7068.976083043655,
+        "pss_delta_kib": 56,
+        "pss_kib": 20633,
+        "queue_full": 0,
+        "ready_ms": 35.100608,
+        "rss_kib": 128364,
+        "samples": 6000,
+        "seconds": 27.160935013
+      }
+    },
+    "trials": {
+      "rpc": [
+        {
+          "checkpoints": 0,
+          "fd_delta": 0,
+          "fds_after": 43,
+          "idle_cpu_ms": 0.0,
+          "idle_cpu_pct": 0.0,
+          "idle_schedules": 0,
+          "idle_seconds": 1.000286607,
+          "max_sampled_queue": 1,
+          "memory": {
+            "end": {
+              "fds": 43,
+              "pss_kib": 20633,
+              "rss_kib": 128364,
+              "supervisor_pss_kib": 7298,
+              "workers_pss_kib": 13335
+            },
+            "middle": {
+              "fds": 43,
+              "pss_kib": 20581,
+              "rss_kib": 128236,
+              "supervisor_pss_kib": 7208,
+              "workers_pss_kib": 13373
+            },
+            "start": {
+              "fds": 43,
+              "pss_kib": 20577,
+              "rss_kib": 128232,
+              "supervisor_pss_kib": 7204,
+              "workers_pss_kib": 13373
+            },
+            "warm": {
+              "fds": 43,
+              "pss_kib": 20581,
+              "rss_kib": 128236,
+              "supervisor_pss_kib": 7208,
+              "workers_pss_kib": 13373
+            }
+          },
+          "messages_s": 441.81100519022846,
+          "p50_us": 4610.161,
+          "p99_us": 6463.178,
+          "pairs_s": 220.90550259511423,
+          "payload_bytes_s": 7068.976083043655,
+          "pss_delta_kib": 56,
+          "pss_kib": 20633,
+          "queue_full": 0,
+          "ready_ms": 35.100608,
+          "rss_kib": 128364,
+          "samples": 6000,
+          "seconds": 27.160935013
+        }
+      ]
+    }
+  },
+  "workloads": {
+    "batch_bytes": 262144,
+    "binary": "build-release/edict/edict",
+    "cpu": "AMD Ryzen AI 9 HX 370 w/ Radeon 890M",
+    "inline_bytes": 16,
+    "kernel": "7.4.0-0.rc7.261218g93204efc930b.57.fc46.x86_64",
+    "machine": "x86_64",
+    "medians": {
+      "mapped": {
+        "batches_s": 74.06117289205692,
+        "checkpoints": 200,
+        "fd_delta": 0,
+        "fds_after": 43,
+        "idle_cpu_ms": 0.0,
+        "idle_cpu_pct": 0.0,
+        "idle_schedules": 0,
+        "idle_seconds": 1.000469159,
+        "mapped_to_release_p50_us": 5644.813,
+        "max_sampled_queue": 1,
+        "p50_us": 12970.65,
+        "p99_us": 18441.195,
+        "payload_bytes_s": 19414692.10661537,
+        "peak_pinned_bytes": 262144,
+        "pss_delta_kib": 205,
+        "pss_kib": 20598,
+        "queue_full": 0,
+        "ready_ms": 40.521209,
+        "rss_kib": 125080,
+        "samples": 100,
+        "seconds": 1.350235165
+      },
+      "relay": {
+        "checkpoints": 0,
+        "fd_delta": 0,
+        "fds_after": 43,
+        "idle_cpu_ms": 0.0,
+        "idle_cpu_pct": 0.0,
+        "idle_schedules": 0,
+        "idle_seconds": 1.000291626,
+        "max_sampled_queue": 1,
+        "messages_s": 354.06816924669374,
+        "p50_us": 2763.837,
+        "p99_us": 4299.077,
+        "payload_bytes_s": 5665.0907079471,
+        "pss_delta_kib": -10,
+        "pss_kib": 20604,
+        "queue_full": 0,
+        "ready_ms": 48.544395,
+        "rss_kib": 128504,
+        "samples": 2000,
+        "seconds": 5.648629766
+      },
+      "ring8": {
+        "checkpoints": 0,
+        "fd_delta": 0,
+        "fds_after": 133,
+        "idle_cpu_ms": 0.0,
+        "idle_cpu_pct": 0.0,
+        "idle_schedules": 0,
+        "idle_seconds": 1.000823374,
+        "max_sampled_queue": 3,
+        "messages_s": 1470.820369681934,
+        "p50_us": 466.526,
+        "p99_us": 2954.224,
+        "payload_bytes_s": 23533.125914910943,
+        "pss_delta_kib": 0,
+        "pss_kib": 43028,
+        "queue_full": 0,
+        "ready_ms": 68.923817,
+        "rss_kib": 377260,
+        "samples": 2000,
+        "seconds": 1.359785356
+      },
+      "rpc": {
+        "checkpoints": 0,
+        "fd_delta": 0,
+        "fds_after": 43,
+        "idle_cpu_ms": 0.0,
+        "idle_cpu_pct": 0.0,
+        "idle_schedules": 0,
+        "idle_seconds": 1.000988704,
+        "max_sampled_queue": 1,
+        "messages_s": 444.3164713282655,
+        "p50_us": 4568.874,
+        "p99_us": 6601.949,
+        "pairs_s": 222.15823566413275,
+        "payload_bytes_s": 7109.063541252248,
+        "pss_delta_kib": 20,
+        "pss_kib": 20592,
+        "queue_full": 0,
+        "ready_ms": 41.020606,
+        "rss_kib": 128300,
+        "samples": 2000,
+        "seconds": 9.002592202
+      },
+      "slow": {
+        "batches_s": 11.632172659472959,
+        "checkpoints": 200,
+        "fd_delta": 0,
+        "fds_after": 43,
+        "idle_cpu_ms": 0.0,
+        "idle_cpu_pct": 0.0,
+        "idle_schedules": 0,
+        "idle_seconds": 1.000256329,
+        "mapped_to_release_p50_us": 76111.695,
+        "max_sampled_queue": 1,
+        "p50_us": 85026.896,
+        "p99_us": 95626.035,
+        "payload_bytes_s": 3049304.2696448793,
+        "peak_pinned_bytes": 262144,
+        "pss_delta_kib": 61,
+        "pss_kib": 20696,
+        "queue_full": 0,
+        "ready_ms": 51.017966,
+        "rss_kib": 128572,
+        "samples": 100,
+        "seconds": 8.596846258
+      }
+    },
+    "trials": {
+      "mapped": [
+        {
+          "batches_s": 74.06117289205692,
+          "checkpoints": 200,
+          "fd_delta": 0,
+          "fds_after": 43,
+          "idle_cpu_ms": 0.0,
+          "idle_cpu_pct": 0.0,
+          "idle_schedules": 0,
+          "idle_seconds": 1.000469159,
+          "mapped_to_release_p50_us": 5644.813,
+          "max_sampled_queue": 1,
+          "memory": {
+            "end": {
+              "fds": 43,
+              "pss_kib": 20598,
+              "rss_kib": 125080,
+              "supervisor_pss_kib": 7343,
+              "workers_pss_kib": 13255
+            },
+            "middle": {
+              "fds": 43,
+              "pss_kib": 20774,
+              "rss_kib": 125192,
+              "supervisor_pss_kib": 7311,
+              "workers_pss_kib": 13463
+            },
+            "start": {
+              "fds": 43,
+              "pss_kib": 20393,
+              "rss_kib": 124628,
+              "supervisor_pss_kib": 7264,
+              "workers_pss_kib": 13129
+            },
+            "warm": {
+              "fds": 43,
+              "pss_kib": 20597,
+              "rss_kib": 125016,
+              "supervisor_pss_kib": 7310,
+              "workers_pss_kib": 13287
+            }
+          },
+          "p50_us": 12970.65,
+          "p99_us": 18441.195,
+          "payload_bytes_s": 19414692.10661537,
+          "peak_pinned_bytes": 262144,
+          "pss_delta_kib": 205,
+          "pss_kib": 20598,
+          "queue_full": 0,
+          "ready_ms": 40.521209,
+          "rss_kib": 125080,
+          "samples": 100,
+          "seconds": 1.350235165
+        }
+      ],
+      "relay": [
+        {
+          "checkpoints": 0,
+          "fd_delta": 0,
+          "fds_after": 43,
+          "idle_cpu_ms": 0.0,
+          "idle_cpu_pct": 0.0,
+          "idle_schedules": 0,
+          "idle_seconds": 1.000291626,
+          "max_sampled_queue": 1,
+          "memory": {
+            "end": {
+              "fds": 43,
+              "pss_kib": 20604,
+              "rss_kib": 128504,
+              "supervisor_pss_kib": 7188,
+              "workers_pss_kib": 13416
+            },
+            "middle": {
+              "fds": 43,
+              "pss_kib": 20610,
+              "rss_kib": 128432,
+              "supervisor_pss_kib": 7157,
+              "workers_pss_kib": 13453
+            },
+            "start": {
+              "fds": 43,
+              "pss_kib": 20614,
+              "rss_kib": 128432,
+              "supervisor_pss_kib": 7158,
+              "workers_pss_kib": 13456
+            },
+            "warm": {
+              "fds": 43,
+              "pss_kib": 20614,
+              "rss_kib": 128432,
+              "supervisor_pss_kib": 7158,
+              "workers_pss_kib": 13456
+            }
+          },
+          "messages_s": 354.06816924669374,
+          "p50_us": 2763.837,
+          "p99_us": 4299.077,
+          "payload_bytes_s": 5665.0907079471,
+          "pss_delta_kib": -10,
+          "pss_kib": 20604,
+          "queue_full": 0,
+          "ready_ms": 48.544395,
+          "rss_kib": 128504,
+          "samples": 2000,
+          "seconds": 5.648629766
+        }
+      ],
+      "ring8": [
+        {
+          "checkpoints": 0,
+          "fd_delta": 0,
+          "fds_after": 133,
+          "idle_cpu_ms": 0.0,
+          "idle_cpu_pct": 0.0,
+          "idle_schedules": 0,
+          "idle_seconds": 1.000823374,
+          "max_sampled_queue": 3,
+          "memory": {
+            "end": {
+              "fds": 133,
+              "pss_kib": 43028,
+              "rss_kib": 377260,
+              "supervisor_pss_kib": 6151,
+              "workers_pss_kib": 36877
+            },
+            "middle": {
+              "fds": 133,
+              "pss_kib": 43028,
+              "rss_kib": 377132,
+              "supervisor_pss_kib": 6128,
+              "workers_pss_kib": 36900
+            },
+            "start": {
+              "fds": 133,
+              "pss_kib": 43028,
+              "rss_kib": 377020,
+              "supervisor_pss_kib": 6128,
+              "workers_pss_kib": 36900
+            },
+            "warm": {
+              "fds": 133,
+              "pss_kib": 43025,
+              "rss_kib": 377132,
+              "supervisor_pss_kib": 6128,
+              "workers_pss_kib": 36897
+            }
+          },
+          "messages_s": 1470.820369681934,
+          "p50_us": 466.526,
+          "p99_us": 2954.224,
+          "payload_bytes_s": 23533.125914910943,
+          "pss_delta_kib": 0,
+          "pss_kib": 43028,
+          "queue_full": 0,
+          "ready_ms": 68.923817,
+          "rss_kib": 377260,
+          "samples": 2000,
+          "seconds": 1.359785356
+        }
+      ],
+      "rpc": [
+        {
+          "checkpoints": 0,
+          "fd_delta": 0,
+          "fds_after": 43,
+          "idle_cpu_ms": 0.0,
+          "idle_cpu_pct": 0.0,
+          "idle_schedules": 0,
+          "idle_seconds": 1.000988704,
+          "max_sampled_queue": 1,
+          "memory": {
+            "end": {
+              "fds": 43,
+              "pss_kib": 20592,
+              "rss_kib": 128300,
+              "supervisor_pss_kib": 7248,
+              "workers_pss_kib": 13344
+            },
+            "middle": {
+              "fds": 43,
+              "pss_kib": 20592,
+              "rss_kib": 128220,
+              "supervisor_pss_kib": 7208,
+              "workers_pss_kib": 13384
+            },
+            "start": {
+              "fds": 43,
+              "pss_kib": 20572,
+              "rss_kib": 128160,
+              "supervisor_pss_kib": 7224,
+              "workers_pss_kib": 13348
+            },
+            "warm": {
+              "fds": 43,
+              "pss_kib": 20592,
+              "rss_kib": 128220,
+              "supervisor_pss_kib": 7208,
+              "workers_pss_kib": 13384
+            }
+          },
+          "messages_s": 444.3164713282655,
+          "p50_us": 4568.874,
+          "p99_us": 6601.949,
+          "pairs_s": 222.15823566413275,
+          "payload_bytes_s": 7109.063541252248,
+          "pss_delta_kib": 20,
+          "pss_kib": 20592,
+          "queue_full": 0,
+          "ready_ms": 41.020606,
+          "rss_kib": 128300,
+          "samples": 2000,
+          "seconds": 9.002592202
+        }
+      ],
+      "slow": [
+        {
+          "batches_s": 11.632172659472959,
+          "checkpoints": 200,
+          "fd_delta": 0,
+          "fds_after": 43,
+          "idle_cpu_ms": 0.0,
+          "idle_cpu_pct": 0.0,
+          "idle_schedules": 0,
+          "idle_seconds": 1.000256329,
+          "mapped_to_release_p50_us": 76111.695,
+          "max_sampled_queue": 1,
+          "memory": {
+            "end": {
+              "fds": 43,
+              "pss_kib": 20696,
+              "rss_kib": 128572,
+              "supervisor_pss_kib": 7192,
+              "workers_pss_kib": 13504
+            },
+            "middle": {
+              "fds": 43,
+              "pss_kib": 20720,
+              "rss_kib": 128572,
+              "supervisor_pss_kib": 7192,
+              "workers_pss_kib": 13528
+            },
+            "start": {
+              "fds": 43,
+              "pss_kib": 20635,
+              "rss_kib": 128300,
+              "supervisor_pss_kib": 7141,
+              "workers_pss_kib": 13494
+            },
+            "warm": {
+              "fds": 44,
+              "pss_kib": 20715,
+              "rss_kib": 128572,
+              "supervisor_pss_kib": 7190,
+              "workers_pss_kib": 13525
+            }
+          },
+          "p50_us": 85026.896,
+          "p99_us": 95626.035,
+          "payload_bytes_s": 3049304.2696448793,
+          "peak_pinned_bytes": 262144,
+          "pss_delta_kib": 61,
+          "pss_kib": 20696,
+          "queue_full": 0,
+          "ready_ms": 51.017966,
+          "rss_kib": 128572,
+          "samples": 100,
+          "seconds": 8.596846258
+        }
+      ]
+    }
+  }
+}
