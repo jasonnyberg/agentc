@@ -53,7 +53,37 @@ public:
         lnk[fwd] = b; b->lnk[!fwd] = this; return *this;
     }
     CLL<T> &put(CPtr<CLL<T>> &b, bool fwd = true) { return store(b, fwd); }
+    // Insert a newly-created singleton directly at this endpoint. The old
+    // endpoint ownership moves into the new node; only the new backlinks are
+    // retained. General splice remains unchanged for legacy ring shapes.
+    CLL<T> &storeFresh(CPtr<CLL<T>>& node, bool fwd = true) {
+        if (!node || &*node == this || !lnk[fwd] || !lnk[!fwd]) {
+            return store(node, fwd);
+        }
+        CLL<T>* fresh = node;
+        if (!fresh->lnk[0] || !fresh->lnk[1] ||
+            fresh->lnk[0] != node || fresh->lnk[1] != node) {
+            return store(node, fwd);
+        }
+        CLL<T>* endpoint = lnk[fwd];
+        if (!endpoint->lnk[!fwd] || &*endpoint->lnk[!fwd] != this) {
+            return store(node, fwd);
+        }
+        CPtr<CLL<T>> oldEndpoint = std::move(lnk[fwd]);
+        fresh->lnk[!fwd] = std::move(oldEndpoint->lnk[!fwd]);
+        fresh->lnk[fwd] = std::move(oldEndpoint);
+        lnk[fwd] = node;
+        endpoint->lnk[!fwd] = node;
+        node.modrefs(1);
+        return *this;
+    }
     CLL<T> &get(bool fwd = true) { return *lnk[fwd]; }
+    // Return the selected endpoint payload as an owning value. The endpoint
+    // link is resolved only once, and callers may safely mutate the ring after.
+    CPtr<T> endpointData(bool fwd = true) const {
+        const CPtr<CLL<T>>& endpoint = lnk[fwd];
+        return endpoint ? endpoint->data : CPtr<T>();
+    }
     CLL<T> &remove(bool fwd = true) {
         CPtr<CLL<T>> node = lnk[fwd]; lnk[fwd] = node->lnk[fwd]; lnk[fwd]->lnk[!fwd] = this;
         node->lnk[0] = node; node->lnk[1] = node; node.modrefs(-1); return *this;
@@ -62,8 +92,17 @@ public:
     // Unlike remove(), erase discards the detached node instead of leaving
     // it as a reusable one-node ring. Keep an owner until both links are gone.
     void erase(bool fwd) {
-        auto node = lnk[fwd];
+        CPtr<CLL<T>> node = lnk[fwd];
         if (!node || &*node == this) return;
+        CPtr<CLL<T>> previous = node->lnk[!fwd];
+        CPtr<CLL<T>> next = node->lnk[fwd];
+        if (previous && next && previous->lnk[fwd] == node && next->lnk[!fwd] == node) {
+            previous->lnk[fwd] = std::move(node->lnk[fwd]);
+            next->lnk[!fwd] = std::move(node->lnk[!fwd]);
+            node.modrefs(-1);
+            return;
+        }
+        // Preserve historical handling for valid but non-reciprocal legacy rings.
         remove(fwd);
         node->lnk[0] = nullptr;
         node->lnk[1] = nullptr;
@@ -81,8 +120,17 @@ public:
         }
     }
     void forEach(std::function<void(CPtr<T>&)> callback, bool forward = true) {
-        CPtr<CLL<T>> start = this; CPtr<CLL<T>> cur = this; int dir = forward ? 1 : 0;
-        do { if (cur->data) callback(cur->data); cur = cur->lnk[dir]; } while (cur != start && cur);
+        CPtr<CLL<T>> start = this;
+        CPtr<CLL<T>> current = start;
+        const int dir = forward ? 1 : 0;
+        while (CLL<T>* node = current) {
+            if (node->data) callback(node->data);
+            node = current; // callbacks may have changed the current ring link
+            if (!node) break;
+            const CPtr<CLL<T>>& next = node->lnk[dir];
+            if (!next || next == start) break;
+            current = next; // retain next before releasing the previous current
+        }
     }
 };
 

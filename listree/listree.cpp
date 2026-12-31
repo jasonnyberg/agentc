@@ -75,15 +75,15 @@ CPtr<ListreeValueRef> ListreeItem::addValue(CPtr<ListreeValue>& value, bool atEn
     if (values) {
         auto node = CPtr<CLL<ListreeValueRef>>::make();
         node->data = ref;
-        values->store(node, atEnd);
+        values->storeFresh(node, atEnd);
     }
     return ref;
 }
 CPtr<ListreeValue> ListreeItem::getValue(bool pop, bool fromEnd) {
     if (!values) return nullptr;
-    CPtr<CLL<ListreeValueRef>> current = &values->get(fromEnd);
-    if (!current || !current->data) return nullptr;
-    CPtr<ListreeValue> value = current->data->getValue();
+    CPtr<ListreeValueRef> ref = values->endpointData(fromEnd);
+    if (!ref) return nullptr;
+    CPtr<ListreeValue> value = ref->getValue();
     if (pop) values->erase(fromEnd);
     return value;
 }
@@ -269,7 +269,7 @@ CPtr<ListreeValueRef> ListreeValue::put(CPtr<ListreeValue> value, bool atEnd) {
     auto ref = CPtr<ListreeValueRef>::make(value);
     auto node = CPtr<CLL<ListreeValueRef>>::make();
     node->data = ref;
-    list->store(node, atEnd);
+    list->storeFresh(node, atEnd);
     
     return ref;
 }
@@ -280,9 +280,9 @@ CPtr<ListreeValue> ListreeValue::get(bool pop, bool fromEnd) {
         LISTREE_DEBUG_WARNING() << "get(pop=true): degraded to peek on read-only ListreeValue";
         pop = false;
     }
-    CPtr<CLL<ListreeValueRef>> current = &list->get(fromEnd);
-    if (!current || !current->data) return nullptr;
-    CPtr<ListreeValue> value = current->data->getValue();
+    CPtr<ListreeValueRef> ref = list->endpointData(fromEnd);
+    if (!ref) return nullptr;
+    CPtr<ListreeValue> value = ref->getValue();
     if (pop) list->erase(fromEnd);
     return value;
 }

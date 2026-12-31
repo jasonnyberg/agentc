@@ -1457,9 +1457,12 @@ void EdictVM::op_SWAP() {
 }
 void EdictVM::op_POP() { popData(); }
 
-void EdictVM::op_REF() { 
+void EdictVM::op_REF() {
+    op_REF(popData());
+}
 
-    auto kVal = popData(); if (!kVal) return; 
+void EdictVM::op_REF(CPtr<agentc::ListreeValue> kVal) {
+    if (!kVal) return;
 
     if (!kVal->getData() || (kVal->getFlags() & agentc::LtvFlags::Binary) != agentc::LtvFlags::None) {
 
@@ -1470,6 +1473,33 @@ void EdictVM::op_REF() {
     }
 
     std::string k(static_cast<char*>(kVal->getData()), kVal->getLength());
+
+    // Fast path only for plain, unambiguous dictionary paths. Cursor remains
+    // authoritative for all other syntax (history, tails, absolute paths, etc.).
+    std::vector<std::string> path;
+    bool plainPath = !k.empty();
+    bool dottedPath = false;
+    for (size_t i = 0; plainPath && i < k.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(k[i]);
+        if (c == '.') {
+            dottedPath = true;
+            if (i == 0 || i + 1 == k.size() || k[i - 1] == '.') {
+                plainPath = false;
+            }
+        } else if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                     (c >= '0' && c <= '9') || c == '_')) {
+            plainPath = false;
+        }
+    }
+    if (plainPath && dottedPath) {
+        size_t componentStart = 0;
+        for (size_t i = 0; i <= k.size(); ++i) {
+            if (i == k.size() || k[i] == '.') {
+                path.emplace_back(k.data() + componentStart, i - componentStart);
+                componentStart = i + 1;
+            }
+        }
+    }
 
     const auto handleUnresolvedLookup = [&]() {
         switch (lookup_mode) {
@@ -1503,38 +1533,56 @@ void EdictVM::op_REF() {
 
     
 
-    // Iterate through dictionary frames (Newest first)
-
+    // Iterate frames and scopes in their existing newest-first order.
     dictStack->forEachList([&](CPtr<agentc::ListreeValueRef>& frameRef) {
-
-        if (done || !frameRef || !frameRef->getValue()) return;
-
+        if (done || !frameRef) return;
         auto frame = frameRef->getValue();
-
-        // Iterate through dictionaries in this frame (Newest first)
+        if (!frame) return;
 
         frame->forEachList([&](CPtr<agentc::ListreeValueRef>& scopeRef) {
+            if (done || !scopeRef) return;
+            auto scope = scopeRef->getValue();
+            if (!scope) return;
 
-            if (done || !scopeRef || !scopeRef->getValue()) return;
-
-            agentc::Cursor ctx(scopeRef->getValue());
-
-            if (ctx.resolve(k)) { 
-
-                found = ctx.getValue(); 
-
-                done = true; 
-
-            } else if (!ctx.getLastError().empty()) {
-
-                enq(VMRES_STATE, agentc::createStringValue(ctx.getLastError()));
-
-                done = true; 
-
+            if (plainPath) {
+                auto current = scope;
+                CPtr<agentc::ListreeValue> value;
+                bool matched = true;
+                const size_t componentCount = dottedPath ? path.size() : 1;
+                for (size_t i = 0; i < componentCount; ++i) {
+                    if (!current || current->isListMode()) {
+                        matched = false;
+                        break;
+                    }
+                    const std::string& component = dottedPath ? path[i] : k;
+                    auto item = current->find(component, false);
+                    if (!item) {
+                        matched = false;
+                        break;
+                    }
+                    value = item->getValue(false, false);
+                    if (!value) {
+                        matched = false;
+                        break;
+                    }
+                    if (i + 1 < path.size()) current = value;
+                }
+                if (matched) {
+                    found = value;
+                    done = true;
+                }
+                return;
             }
 
+            agentc::Cursor ctx(scope);
+            if (ctx.resolve(k)) {
+                found = ctx.getValue();
+                done = true;
+            } else if (!ctx.getLastError().empty()) {
+                enq(VMRES_STATE, agentc::createStringValue(ctx.getLastError()));
+                done = true;
+            }
         }, true);
-
     }, true);
 
     
@@ -1554,10 +1602,14 @@ void EdictVM::op_REF() {
     }
 }
 
-void EdictVM::op_ASSIGN() { 
-    auto kVal = popData();
+void EdictVM::op_ASSIGN() {
+    op_ASSIGN(popData());
+}
+
+void EdictVM::op_ASSIGN(CPtr<agentc::ListreeValue> kVal) {
     auto v = popData();
-    if (!v || !kVal) return; 
+    if (!v || !kVal) return;
+
     if (!kVal->getData() || (kVal->getFlags() & agentc::LtvFlags::Binary) != agentc::LtvFlags::None) return;
     std::string k(static_cast<char*>(kVal->getData()), kVal->getLength()); 
     auto dictFrame = peek(VMRES_DICT);
@@ -1570,6 +1622,57 @@ void EdictVM::op_ASSIGN() {
     if (!ctxVal->isListMode() && plainDirectName) {
         agentc::addNamedItem(ctxVal, k, v);
         return;
+    }
+
+    // For a plain dotted path, preflight the complete existing parent chain
+    // before inserting the final field. Cursor remains authoritative whenever
+    // syntax or tree state falls outside this narrow case.
+    std::vector<std::string> components;
+    bool validDottedPath = k.find('.') != std::string::npos;
+    size_t componentStart = 0;
+    for (size_t i = 0; validDottedPath && i <= k.size(); ++i) {
+        if (i == k.size() || k[i] == '.') {
+            if (i == componentStart) {
+                validDottedPath = false;
+                break;
+            }
+            for (size_t j = componentStart; j < i; ++j) {
+                const unsigned char c = static_cast<unsigned char>(k[j]);
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                      (c >= '0' && c <= '9') || c == '_')) {
+                    validDottedPath = false;
+                    break;
+                }
+            }
+            if (validDottedPath) components.emplace_back(k.data() + componentStart, i - componentStart);
+            componentStart = i + 1;
+        }
+    }
+    if (validDottedPath && components.size() >= 2 && !ctxVal->isListMode()) {
+        auto parent = ctxVal;
+        bool existingMutablePrefix = true;
+        for (size_t i = 0; i + 1 < components.size(); ++i) {
+            if (!parent || parent->isListMode() || parent->isReadOnly()) {
+                existingMutablePrefix = false;
+                break;
+            }
+            auto item = parent->find(components[i], false);
+            auto child = item ? item->getValue(false, false) : nullptr;
+            if (!child) {
+                existingMutablePrefix = false;
+                break;
+            }
+            parent = child;
+        }
+        const auto& leafName = components.back();
+        if (existingMutablePrefix && parent && !parent->isListMode() && !parent->isReadOnly()
+            && !parent->find(leafName, false)) {
+            auto leafItem = parent->find(leafName, true);
+            if (leafItem) {
+                parent->addItemValue(leafItem, v, false);
+                return;
+            }
+        }
     }
 
     agentc::Cursor ctx(ctxVal); 
@@ -2309,6 +2412,50 @@ int EdictVM::runCodeLoop(size_t stopCodeDepth, bool markCompleteOnDrain) {
 
         const bool skip_ip_write = (op == VMOP_EVAL && instruction_ptr >= code_size);
         tail_eval = skip_ip_write;
+
+        // Check bytecode shape and the active DATA frame before decoding. The
+        // current code frame may be frozen/shared; it is never the stack guard.
+        size_t literalConsumerIndex = code_size;
+        bool completeStringOperand = false;
+        if (op == VMOP_PUSHEXT && instruction_ptr + 5 <= code_size
+            && code_ptr[instruction_ptr] == VMEXT_STRING) {
+            const size_t literalLength = static_cast<size_t>(code_ptr[instruction_ptr + 1])
+                | (static_cast<size_t>(code_ptr[instruction_ptr + 2]) << 8)
+                | (static_cast<size_t>(code_ptr[instruction_ptr + 3]) << 16)
+                | (static_cast<size_t>(code_ptr[instruction_ptr + 4]) << 24);
+            if (literalLength <= code_size - (instruction_ptr + 5)) {
+                literalConsumerIndex = instruction_ptr + 5 + literalLength;
+                completeStringOperand = literalConsumerIndex < code_size
+                    && (code_ptr[literalConsumerIndex] == VMOP_REF
+                        || code_ptr[literalConsumerIndex] == VMOP_ASSIGN);
+            }
+        }
+        if (op == VMOP_PUSHEXT && !edictTraceEnabled() && rewrite_rules.empty()
+            && !(state & (VM_ERROR | VM_YIELD | VM_SCANNING))
+            && cachedIndex >= 0 && cachedIndex < static_cast<int>(code_ips_.size())
+            && completeStringOperand) {
+            auto dataFrame = peek(VMRES_STACK);
+            if (dataFrame && dataFrame->isListMode() && !dataFrame->isReadOnly()) {
+                auto literal = readValue();
+                if (state & VM_ERROR) goto op_epilogue;
+                const bool ordinaryString = literal && literal->getData() && literal->getLength() != 0
+                    && (literal->getFlags() & agentc::LtvFlags::Binary) == agentc::LtvFlags::None;
+                if (ordinaryString && instruction_ptr == literalConsumerIndex) {
+                    // The first instruction's epilogue must be observable before
+                    // the consumer, then let the canonical epilogue write its IP.
+                    applyRewriteLoop();
+                    if (!(state & (VM_ERROR | VM_YIELD | VM_SCANNING))) {
+                        code_ips_[cachedIndex] = static_cast<int>(instruction_ptr);
+                        const uint8_t consumer = code_ptr[instruction_ptr++];
+                        if (consumer == VMOP_REF) op_REF(literal);
+                        else op_ASSIGN(literal);
+                        goto op_epilogue;
+                    }
+                }
+                if (literal) pushData(literal);
+                goto op_epilogue;
+            }
+        }
 
         if (op < VMOP_COUNT) goto *dispatch[op];
         goto op_INVALID;

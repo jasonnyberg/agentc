@@ -39,6 +39,61 @@ Experiment 2: five paired runs, 2,263 → 3,115 relay messages/s and 1,532 → 2
 
 Result: 3,177 → 5,228 relay messages/s and 1,992 → 3,359 RPC pairs/s (+66.60% combined, five pairs). Median RPC p50 fell from 493 to 287 µs. All 11 CTest suites passed; the isolated probe returned to zero after teardown.
 
+### Experiment 4 — reuse owning ring links in Listree
+
+After experiment 3, 62 of 194 active snapshots included CLL traversal, 37 ListreeValue::put, 32 ListreeValue::get and 15 erase (overlapping). The common cost is repeatedly converting known links to addresses and back, retaining temporaries and rebuilding self-links immediately before destroying them. Optimize the ring operations, not the language or IPC.
+
+1. In `core/container.h` provide an endpoint data accessor for the sentinel-backed lists. Resolve the selected owning link once, return the payload handle by value or null, not a borrowed reference. In `listree/listree.cpp` use this in both `ListreeItem::getValue` and `ListreeValue::get`; retain the result before pop. Preserve empty, null, read-only and direction behavior.
+2. Implement direct `CLL::erase`: retain the victim, reject null/self, reconnect its successor and the sentinel in both directions, balance store exactly once, and drop the victim links. Prefer moving its outgoing links into the two incoming links (including singleton); no address-to-ID search and no transient self-ring. Check reciprocal links before relying on them, preserve any unusual valid legacy behavior via the old path. Leave `remove`, `pop`, `splice` and rollback-aware `clearRing` semantics intact. For `ListreeItem::addValue` and `ListreeValue::put` use a dedicated insertion helper for a newly created singleton: move the previous endpoint link and its backlink into the new node, install the two new owning links, balance store, maintain flags and payload identity. Avoid raw adoption or refcount shortcuts.
+3. For `CLL::forEach` keep an owning start and an owning current through callbacks, avoid looking up this twice, avoid retaining the sentinel again when the next link equals start. Resolve current once for checking and passing its data; re-resolve after callbacks and follow the post-callback link, never snapshot successors before mutation. No cached pointers across callbacks, no new locks across allocators, no layout or persistence changes. Don't change visitation order or skip a data-bearing start.
+4. Add bidirectional ring tests in `tests/container_tests.cpp` for empty/singleton/multiple, alternating ends, externally held erased node, callback mutation, balanced cleanup and generic remove/reuse. Check Listree, CLL, cursors, mapped restore, transactions, full Release suites and memory probe. Compare with experiment 3.
+
+Result: five 8,000-message pairs after review, 5,269 → 5,910 relay messages/s and 3,341 → 3,811 RPC pairs/s (+13.10%). Preserve separately, uncommitted. All 11 suites passed.
+
+### Experiment 5 — one-shot plain reference lookup
+
+Round 4 RPC sampling found `op_REF` in 40 of 171 active snapshots and `Cursor::resolve` in 39 overall. `core/cursor.cpp:78–135` builds a Listree of path components, duplicates it for navigation history, then walks the original. A fresh cursor discarded after reading its value never needs that history. This is already native C++ work; an extra FFI crossing would not eliminate it.
+
+1. In `edict/edict_vm_core.cpp:1460` classify the original length-aware key once before scope iteration. Only accept nonempty dot-separated ASCII identifiers (letters, digits, underscore); reject empty components, NUL, absolute paths, history, tail and all other syntax to the unchanged cursor path. For a single name reuse `k` directly. For multiple names split once into local owned strings and reuse them for each candidate scope. Never retain bindings across instructions or change the public Cursor.
+2. Keep frame/scope iteration order and done/error behavior. Fetch each frame/scope value once. From each scope walk `find(component,false)` and `item->getValue(false,false)` with owning handles. A list, missing item or absent value means retry the entire key from the next scope. A real Null Listree object is still a successful binding. Return the original object, not a copy. No insertion, callbacks, or mutation; no live cursor escapes this lookup. Leave binary operands, lookup modes, tracing and errors intact. Do not optimize ASSIGN or modify other instructions.
+3. Add VM tests in `edict/tests/vm_execution_test.cpp` comparing direct and nested reads with cursor semantics including multiple versions, partial shadow/miss, rebinding, null and special-path fallback. Exercise strict/lax, history and tail errors, transactions, mapped handlers, HubProgram, retention and full Release. Measure incrementally against round 4, keep code independent of its uncommitted changes.
+
+Result: +18.71% at 8,000, +19.993% at 16,000 (5,929 → 7,218 relay messages/s and 3,744 → 4,429 RPC pairs/s). Neither exceeds 20%; keep uncommitted. All 11 suites passed.
+
+### Experiment 6 — assign a new field under an existing dictionary
+
+After round 5, 32/140 active samples included `op_ASSIGN`, 12 included `Cursor::resolve`. Ordinary `@out.payload` creates a path history and temporary Null leaf solely to pop it before assigning the actual value (`core/cursor.cpp:219–234,408–445`). Avoid both when a read-only preflight proves the entire prefix already exists and the final field does not. Do not depend on round 5 helpers.
+
+1. In `edict/edict_vm_core.cpp` preserve the direct-name branch. Before the Cursor branch, consider only dotted paths of two or more nonempty ASCII identifier components (letters, digits, underscore). Validate syntax before touching the tree. From `ctxVal` require each parent to be a mutable non-list; walk only existing prefix items via `find(name,false)` then `getValue(false,false)`. Hold owning handles. If the final item is absent, insert via `find(leaf,true)` and guarded `addItemValue(item,v,false)` once. Never fall through and duplicate a write after mutation. No temporary cursor, no pin on user data, no cloned value.
+2. On any unsupported path, missing prefix, read-only branch, list or existing final item (even empty), use the original cursor from the original root with the original key and value. No partial writes during preflight. Preserve placeholder, history, failure, lookup and error behavior. No change to public Cursor, REF, overwrite/remove or hub code.
+3. Test new nested field identity and history (no phantom null), subsequent replacement, missing intermediate creation, and read-only protection. Run transaction, VM, hub, retention and all Release gates. Compare to round 5.
+
+Result: +5.44% at 8,000 and +5.63% at 16,000 (7,152 → 7,637 relay, 4,396 → 4,594 RPC pairs/s). Keep uncommitted. All 11 suites passed. Complete the fallback/history test matrix before the next implementation.
+
+### Experiment 7 — forward adjacent literal operands without a stack round trip
+
+Round 6: 136 active samples, 22 in REF, 16 ASSIGN, 13 stack_deq, 11 stack_enq, 10 PUSHEXT (overlapping). `edict/edict_compiler.cpp:477–495` emits adjacent literal key and consumer. Avoid allocating ring storage solely to hand the decoded operand to the next instruction; keep bytecode identical.
+
+1. Factor private key-taking REF and ASSIGN helpers in `edict/edict_vm.h` and `edict/edict_vm_core.cpp`. Existing handlers delegate with popData(); assignment still pops its value after obtaining the key. Use the same semantics for dynamic and literal keys, including lax keys returned by identity. Never bypass normal lookup or assignment logic.
+2. Only at normal PUSHEXT dispatch in `runCodeLoop`, decode once with `readValue`. If an ordinary nonempty string has an adjacent in-bounds REF or ASSIGN in this same frame, trace off, no rewrite rules, normal execution, valid cached IP slot and active mutable list data frame, forward the owning decoded value to the helper. Require all invariants before consuming the second opcode. Keep the first rewrite epilogue (verify rule-free shortcut does not inspect the stack), save intermediate IP, advance over consumer and execute its normal epilogue/IP update. No pointers past the owning frame. Never fuse across calls, scans, yield, malformed input, special stack shapes or observability boundaries. On failed guards push the decoded value exactly as before without consuming the next instruction. Keep unfused handlers and compiler format intact.
+3. In VM tests compare adjacent pairs with non-adjacent equivalents. Verify dynamic keys, strict/lax, missing assignment value, end-of-frame, truncated strings, scanning, continuation, and active rewrite rules that change the literal before REF. Run rewrite, VM, hub, transactions, full Release and memory checks. Compare with round 6.
+
+Result: +8.21% (7,639 → 8,437 relay and 4,703 → 4,987 RPC pairs/s, five 8,000-message trials per build). The guard checks the mutable data stack, not frozen code. Round 6 history and fallback coverage completed. All 11 suites passed; keep uncommitted.
+
+### Experiment 8 — reuse the immutable hub invocation frame
+
+Post-round-7 profile: 83 of 127 active samples under execute, 77 under runCodeLoop. Setup is now a smaller candidate. `HubProgram::Impl` already compiles `< handler! > /` once, but each turn still copies bytes into a new binary value and constructs `.code_frame` metadata in `makeCodeFrame`. Remove that repeated work, not the lexical wrapper or its execution.
+
+1. Add a narrow owning prepared-code handle in `edict/edict_vm.h` constructed by the VM from `makeCodeFrame` once, frozen read-only and not exposing a mutable Node. No borrowed pointer, global cache or lookup keyed by address. Restrict use to the same live VM and arena lifetime; never persist the handle. A private hub-only friend integration is preferable if simpler. Keep the invocation frame per `HubProgram::Impl`, initialized inside ScopedPrivatePayloads. Do not retain events, handlers or scopes in it.
+2. In `edict_vm_core.cpp` share the normal top-level execute reset, enqueue, and run logic. Preserve original reset-before-allocation ordering for ordinary bytecode. Each prepared invocation gets a new code resource and fresh IP vector, revision increment, scan/error state reset, complete/yield behavior and runCodeLoop. No changes to normal dynamic evaluation, mapped bootstrap, frame indexing, or rewriting. In `edict/hub_program.cpp` change only the wrapper storage and turn invocation; keep checkExecution, stack and result checks and failed-VM disposal.
+3. Test repeated turns alternating handlers and event data with independent workspace state; verify yield/failure disposal, mapped and local modules, hub process tests, full Release and retention. Compare with round 7 and stop below 5%.
+
+Result: +2.76% over five 16,000-message trials (8,397 → 8,653 relay, 5,098 → 5,224 RPC pairs/s). Median RPC p99 rose from 320 to 342 µs. All 11 suites passed, but throughput fell short of 5%; stop and remove this experiment.
+
+## Final paired measurements
+
+Five interleaved 4,000-message trials per binary, comparing directly with `1a45ba1` rather than multiplying incremental gains. The committed build (`9696f71`, rounds 1–3) reached 5,389 relay messages/s and 3,322 RPC pairs/s versus 1,484 and 959 (+254.71% combined). With rounds 4–7 uncommitted, the working tree reached 8,377 and 5,036 versus 1,517 and 959 (+438.42% combined); median RPC p50/p99 fell from 1,024/1,701 to 188/312 µs. These are local synthetic inline workloads, not guarantees for other programs or payload sizes.
+
 ## Native acceleration via Edict FFI
 
 Treat native calls as an alternative for a measured sequence of expensive Edict operations, not as a substitute for the messaging benchmark. Start with a pure, reusable operation, for example processing a bounded batch of numeric values or extracting multiple fields in one pass. Avoid a foreign call per token or individual field. First measure the existing `EdictVM::evalDispatchFFI` call boundary, including argument conversion, dispatch, return boxing and cleanup. The on-disk import metadata cache in `edict_vm_ffi.cpp` is not a per-invocation execution cache.

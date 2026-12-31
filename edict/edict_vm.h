@@ -237,8 +237,10 @@ private:
     void op_SWAP();
     void op_POP();
     void op_REF();
+    void op_REF(CPtr<agentc::ListreeValue> key);
     void op_DEREF();
     void op_ASSIGN();
+    void op_ASSIGN(CPtr<agentc::ListreeValue> key);
     void op_REMOVE();
     void op_REMOVE_HEAD();
     void op_EVAL();
