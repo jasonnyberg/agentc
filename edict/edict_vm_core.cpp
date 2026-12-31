@@ -667,6 +667,7 @@ void EdictVM::enq(VMResource res, CPtr<agentc::ListreeValue> v) {
     if (resources[res]) agentc::addListItem(resources[res], v);
     if (res == VMRES_CODE) {
         code_ips_.insert(code_ips_.begin(), 0);
+        ++code_stack_revision_;
     }
 }
 
@@ -676,6 +677,7 @@ CPtr<agentc::ListreeValue> EdictVM::deq(VMResource res, bool pop) {
         if (!code_ips_.empty()) {
             code_ips_.erase(code_ips_.begin());
         }
+        ++code_stack_revision_;
     }
     return val;
 }
@@ -723,6 +725,7 @@ void EdictVM::initResources(CPtr<agentc::ListreeValue> root) {
     resources[VMRES_EXCP] = agentc::createListValue();
     startupTrace("initResources-after-excp");
     resources[VMRES_CODE] = agentc::createListValue();
+    ++code_stack_revision_;
     code_ips_.clear();
     startupTrace("initResources-after-code");
     resources[VMRES_STATE] = agentc::createListValue();
@@ -1030,6 +1033,7 @@ int EdictVM::readFrameIp(CPtr<agentc::ListreeValue> frame) const {
 }
 
 void EdictVM::rebuildCodeIps() {
+    ++code_stack_revision_;
     code_ips_.clear();
     auto stack = resources[VMRES_CODE];
     if (stack && stack->isListMode()) {
@@ -2195,11 +2199,22 @@ int EdictVM::runCodeLoop(size_t stopCodeDepth, bool markCompleteOnDrain) {
     static_assert(sizeof(dispatch)/sizeof(dispatch[0]) == VMOP_COUNT,
                   "dispatch table size does not match VMOP_COUNT — add a handler for the new opcode");
 #endif
+    uint64_t cachedRevision = ~uint64_t{0};
+    size_t cachedDepth = 0;
+    int cachedIndex = -1;
+    CPtr<agentc::ListreeValue> cachedFrame;
     while (!(state & (VM_ERROR | VM_YIELD))) {
-        if (getResourceDepth(VMRES_CODE) <= stopCodeDepth) {
+        if (cachedRevision != code_stack_revision_) {
+            cachedFrame = nullptr;
+            cachedDepth = getResourceDepth(VMRES_CODE);
+            cachedFrame = peek(VMRES_CODE);
+            cachedIndex = findCodeFrameIndex(cachedFrame);
+            cachedRevision = code_stack_revision_;
+        }
+        if (cachedDepth <= stopCodeDepth) {
             break;
         }
-        auto cur = peek(VMRES_CODE);
+        auto cur = cachedFrame;
         if (!cur) break;
         if (!cur->getData() || cur->getLength() == 0) {
             deq(VMRES_CODE, true);
@@ -2210,7 +2225,8 @@ int EdictVM::runCodeLoop(size_t stopCodeDepth, bool markCompleteOnDrain) {
             }
             continue;
         }
-        int ip = readFrameIp(cur);
+        int ip = (cachedIndex >= 0 && cachedIndex < static_cast<int>(code_ips_.size()))
+               ? code_ips_[cachedIndex] : readFrameIp(cur);
         if (ip < 0) ip = 0;
         
         // If we reached the end of this frame, pop it and continue with the next
@@ -2402,7 +2418,12 @@ op_AWAIT: op_AWAIT(); goto op_epilogue;
 op_INVALID: setError("Op " + std::to_string(op)); goto op_epilogue;
 op_epilogue:
         if (allow_rewrite_epilogue && !(state & (VM_ERROR | VM_YIELD | VM_SCANNING))) applyRewriteLoop();
-        if (!skip_ip_write) writeFrameIp(cur, static_cast<int>(instruction_ptr));
+        if (!skip_ip_write) {
+            if (cachedRevision == code_stack_revision_ && cachedIndex >= 0 && cachedIndex < static_cast<int>(code_ips_.size()))
+                code_ips_[cachedIndex] = static_cast<int>(instruction_ptr);
+            else
+                writeFrameIp(cur, static_cast<int>(instruction_ptr));
+        }
         continue;
     }
     code_ptr = nullptr;
@@ -2421,6 +2442,7 @@ int EdictVM::execute(const BytecodeBuffer& code) {
     scan_mode = ScanMode::None;
     scan_depth = 0;
     resources[VMRES_CODE] = agentc::createListValue();
+    ++code_stack_revision_;
     code_ips_.clear();
     CPtr<agentc::ListreeValue> frame = makeCodeFrame(code);
     if (!frame) { setError("Code frame alloc"); return state; }
@@ -2436,6 +2458,7 @@ int EdictVM::executeBorrowedStaticCode(const uint8_t* code, size_t size) {
     scan_mode = ScanMode::None;
     scan_depth = 0;
     resources[VMRES_CODE] = agentc::createListValue();
+    ++code_stack_revision_;
     code_ips_.clear();
     CPtr<agentc::ListreeValue> frame = makeBorrowedCodeFrame(code, size);
     if (!frame) { setError("Borrowed static code frame alloc"); return state; }

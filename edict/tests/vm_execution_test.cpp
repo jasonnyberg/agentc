@@ -95,6 +95,15 @@ TEST(EdictVM, FrozenThunkUsesPrivateInstructionPointerAcrossResumeAndReuse) {
     EXPECT_EQ(valueToString(vm.getStackTop()), "after");
 }
 
+TEST(EdictVM, NestedFrozenThunkReturnsToCallerContinuation) {
+    EdictVM vm;
+    EdictCompiler compiler;
+    int res = vm.execute(compiler.compile("[ 'inside ] freeze! @t t! 'outside"));
+    ASSERT_FALSE(res & VM_ERROR) << vm.getError();
+    ASSERT_TRUE(res & VM_COMPLETE);
+    EXPECT_EQ(valueToString(vm.getStackTop()), "outside");
+}
+
 TEST(EdictVM, UndefinedSymbolFallsBack) {
     EdictVM vm;
     int res = runCode(vm, "not_defined");

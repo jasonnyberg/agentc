@@ -185,6 +185,8 @@ private:
     // Activation-local instruction pointers for VMRES_CODE frames. The code
     // objects themselves may be shared/read-only.
     std::vector<int> code_ips_;
+    // Changes whenever the activation stack identity/order changes.
+    uint64_t code_stack_revision_ = 0;
     struct RewriteRule {
         std::vector<std::string> pattern;
         std::vector<std::string> replacement;
