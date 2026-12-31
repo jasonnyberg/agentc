@@ -239,11 +239,14 @@ def analyze(rows, case, warmup, count, tokens):
     return result
 
 
-def trial(binary, case, warmup, count, idle, timeout):
+def trial(binary, case, warmup, count, idle, timeout, rewrite_off=False):
     with tempfile.TemporaryDirectory(prefix='root1-perf-') as tmp:
         base = Path(tmp)
         hub = base / 'hub'
         workers, tokens = fixture(base, case, warmup + count + 1)
+        if rewrite_off:
+            for entry in base.glob('*.edict'):
+                entry.write_text("'off rewrite_mode! /\n" + entry.read_text())
         with (base / 'events').open('wb') as log, (base / 'events').open('rb') as stream:
             start = time.monotonic_ns()
             process = subprocess.Popen([binary, '--hub', hub, base / 'root.edict'], stdout=log,
@@ -316,6 +319,7 @@ def main():
     parser.add_argument('--idle', type=float, default=1.0, help='seconds idle per trial')
     parser.add_argument('--timeout', type=int, default=60, help='workload timeout per trial in seconds')
     parser.add_argument('--cases', nargs='+', choices=CASES, default=CASES)
+    parser.add_argument('--rewrite-off', action='store_true', help='disable rewriting in all fixture VMs')
     args = parser.parse_args()
     if min(args.runs, args.batches, args.timeout) < 1 or args.messages < 8 or not 0 < args.idle <= 60:
         parser.error('use positive counts, >=8 messages, and 0 < idle <= 60')
@@ -324,11 +328,12 @@ def main():
     out = dict(binary=str(args.binary), kernel=platform.release(), machine=platform.machine(),
                cpu=next((x.split(':', 1)[1].strip() for x in Path('/proc/cpuinfo').read_text().splitlines()
                          if x.startswith('model name')), 'unknown'), inline_bytes=len(PAYLOAD), batch_bytes=BATCH,
-               trials={}, medians={})
+               rewrite_mode='off' if args.rewrite_off else 'auto', trials={}, medians={})
     for case in args.cases:
         mapped = case in ('mapped', 'slow')
         count, warmup = (args.batches, 5) if mapped else (args.messages, 100)
-        trials = [trial(args.binary.resolve(), case, warmup, count, args.idle, args.timeout) for _ in range(args.runs)]
+        trials = [trial(args.binary.resolve(), case, warmup, count, args.idle, args.timeout, args.rewrite_off)
+                  for _ in range(args.runs)]
         out['trials'][case] = trials
         out['medians'][case] = {k: statistics.median(t[k] for t in trials) for k in trials[0] if k != 'memory'}
         print(case, json.dumps(out['medians'][case], sort_keys=True), file=sys.stderr)

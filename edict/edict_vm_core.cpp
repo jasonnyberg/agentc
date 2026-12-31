@@ -810,7 +810,8 @@ bool EdictVM::removeRewriteRule(size_t index) {
 
 void EdictVM::op_REWRITE_APPLY() {
     applyRewriteLoop(true);
-    pushData(last_rewrite_trace ? last_rewrite_trace->copy() : agentc::createNullValue());
+    auto trace = getLastRewriteTrace();
+    pushData(trace ? trace->copy() : agentc::createNullValue());
 }
 
 void EdictVM::op_REWRITE_MODE() {
@@ -825,7 +826,8 @@ void EdictVM::op_REWRITE_MODE() {
 }
 
 void EdictVM::op_REWRITE_TRACE() {
-    pushData(last_rewrite_trace ? last_rewrite_trace->copy() : agentc::createNullValue());
+    auto trace = getLastRewriteTrace();
+    pushData(trace ? trace->copy() : agentc::createNullValue());
 }
 
 void EdictVM::op_SPECULATE() {
@@ -1106,19 +1108,44 @@ CPtr<agentc::ListreeValue> EdictVM::dumpStack() const {
     return items;
 }
 
+CPtr<agentc::ListreeValue> EdictVM::getLastRewriteTrace() const {
+    if (last_rewrite_trace) return last_rewrite_trace;
+    const auto mode = rewriteModeName(rewrite_trace_mode);
+    switch (rewrite_trace_shortcut) {
+    case RewriteTraceShortcut::Off:
+        last_rewrite_trace = createRewriteTraceValue("skipped", "rewrite mode is off", mode);
+        break;
+    case RewriteTraceShortcut::Manual:
+        last_rewrite_trace = createRewriteTraceValue("skipped", "rewrite mode is manual", mode);
+        break;
+    case RewriteTraceShortcut::NoRules:
+        last_rewrite_trace = createRewriteTraceValue("no_match", "no rewrite rules registered", mode);
+        break;
+    case RewriteTraceShortcut::None:
+        break;
+    }
+    return last_rewrite_trace;
+}
+
 bool EdictVM::applyRewriteOnce(bool manualTrigger) {
-    if (rewrite_mode == RewriteMode::Off) {
-        last_rewrite_trace = createRewriteTraceValue("skipped", "rewrite mode is off", rewriteModeName(rewrite_mode));
+    // A no-op epilogue keeps only its diagnostic tag. Build the Listree
+    // trace on observation, not on every VM instruction.
+    const auto deferTrace = [this](RewriteTraceShortcut shortcut) {
+        last_rewrite_trace = nullptr;
+        rewrite_trace_shortcut = shortcut;
+        rewrite_trace_mode = rewrite_mode;
         return false;
+    };
+    if (rewrite_mode == RewriteMode::Off) {
+        return deferTrace(RewriteTraceShortcut::Off);
     }
     if (!manualTrigger && rewrite_mode == RewriteMode::Manual) {
-        last_rewrite_trace = createRewriteTraceValue("skipped", "rewrite mode is manual", rewriteModeName(rewrite_mode));
-        return false;
+        return deferTrace(RewriteTraceShortcut::Manual);
     }
     if (rewrite_rules.empty()) {
-        last_rewrite_trace = createRewriteTraceValue("no_match", "no rewrite rules registered", rewriteModeName(rewrite_mode));
-        return false;
+        return deferTrace(RewriteTraceShortcut::NoRules);
     }
+    rewrite_trace_shortcut = RewriteTraceShortcut::None;
     auto frame = peek(VMRES_STACK);
     if (!frame) {
         last_rewrite_trace = createRewriteTraceValue("no_match", "no active stack frame", rewriteModeName(rewrite_mode));
@@ -1270,6 +1297,7 @@ void EdictVM::applyRewriteLoop(bool manualTrigger) {
         if (!applyRewriteOnce(manualTrigger)) {
             if (lastMatchedTrace) {
                 last_rewrite_trace = lastMatchedTrace;
+                rewrite_trace_shortcut = RewriteTraceShortcut::None;
             }
             return;
         }

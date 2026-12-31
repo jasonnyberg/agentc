@@ -224,6 +224,23 @@ TEST(RewriteLanguageTest, RewriteModeOffDisablesAutomaticRewrites) {
     EXPECT_EQ(stringValue(trace->find("reason")->getValue(false, false)), "rewrite mode is off");
 }
 
+TEST(RewriteLanguageTest, DeferredTraceKeepsModeAtLastRewriteCheck) {
+    EdictVM vm;
+    executeScript(vm, "'x");
+    vm.setRewriteMode(EdictVM::RewriteMode::Off);
+    auto trace = vm.getLastRewriteTrace();
+    ASSERT_TRUE(trace);
+    EXPECT_EQ(stringValue(trace->find("status")->getValue(false, false)), "no_match");
+    EXPECT_EQ(stringValue(trace->find("reason")->getValue(false, false)), "no rewrite rules registered");
+    EXPECT_EQ(stringValue(trace->find("mode")->getValue(false, false)), "auto");
+
+    executeScript(vm, "'off rewrite_mode! / 'x 'auto rewrite_mode! /");
+    trace = vm.getLastRewriteTrace();
+    ASSERT_TRUE(trace);
+    EXPECT_EQ(stringValue(trace->find("mode")->getValue(false, false)), "auto");
+    EXPECT_EQ(stringValue(trace->find("status")->getValue(false, false)), "no_match");
+}
+
 TEST(RewriteLanguageTest, TypeAwarePatternAndTraceReportMatchDetails) {
     EdictVM vm;
     executeScript(vm, R"(

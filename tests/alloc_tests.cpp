@@ -68,6 +68,37 @@ ArenaRootState makeRootState(std::initializer_list<ArenaRootAnchor> anchors) {
     return rootState;
 }
 
+struct ReentrantDestructorRecord {
+    static Allocator<ReentrantDestructorRecord>* allocator;
+    static SlabId allocatedDuringDestructor;
+    static SlabId secondDuringDestructor;
+    static SlabId rebuildProbe;
+    static bool reenter;
+
+    explicit ReentrantDestructorRecord(int value) : value(value) {}
+    ~ReentrantDestructorRecord() {
+        if (reenter) {
+            reenter = false;
+            allocator->modrefs(rebuildProbe, -1);
+            allocatedDuringDestructor = allocator->allocate(99);
+            secondDuringDestructor = allocator->allocate(100);
+        }
+    }
+    int value;
+};
+
+Allocator<ReentrantDestructorRecord>* ReentrantDestructorRecord::allocator = nullptr;
+SlabId ReentrantDestructorRecord::allocatedDuringDestructor;
+SlabId ReentrantDestructorRecord::secondDuringDestructor;
+SlabId ReentrantDestructorRecord::rebuildProbe;
+bool ReentrantDestructorRecord::reenter = false;
+
+struct ThrowingConstructorRecord {
+    explicit ThrowingConstructorRecord(bool shouldThrow) {
+        if (shouldThrow) throw std::runtime_error("expected constructor failure");
+    }
+};
+
 } // namespace
 
 // Test fixture
@@ -342,6 +373,120 @@ TEST(CPtrTest, DeallocationInsideCheckpointFallsBackFromWatermarkFastPath) {
     EXPECT_FALSE(allocator.lastRollbackUsedWatermarkFastPath());
     EXPECT_FALSE(allocator.lastRollbackUsedStrictWatermarkFastPath());
     EXPECT_FALSE(allocator.valid(replacement.getSlabId()));
+}
+
+TEST(CPtrTest, RecyclesReleasedSlotsInDeterministicLifoOrderAndKeepsLiveNeighbors) {
+    auto& allocator = Allocator<int>::getAllocator();
+    allocator.resetForTests();
+    CPtr<int> first(1);
+    CPtr<int> live(2);
+    CPtr<int> third(3);
+    const SlabId firstSid = first.getSlabId();
+    const SlabId liveSid = live.getSlabId();
+    const SlabId thirdSid = third.getSlabId();
+    first = CPtr<int>();
+    third = CPtr<int>();
+    CPtr<int> recycledThird(30);
+    CPtr<int> recycledFirst(10);
+    EXPECT_EQ(recycledThird.getSlabId(), thirdSid);
+    EXPECT_EQ(recycledFirst.getSlabId(), firstSid);
+    EXPECT_TRUE(allocator.valid(liveSid));
+    EXPECT_EQ(*live, 2);
+}
+
+TEST(CPtrTest, EmptySlabCanBeDeletedAndRecreatedWithoutStaleReadyEntries) {
+    auto& allocator = Allocator<int>::getAllocator();
+    allocator.resetForTests();
+    std::vector<CPtr<int>> firstSlabValues;
+    firstSlabValues.reserve(SLAB_SIZE - 1);
+    for (size_t i = 0; i < SLAB_SIZE - 1; ++i) {
+        firstSlabValues.emplace_back(static_cast<int>(i));
+    }
+    CPtr<int> onlyInSecondSlab(1234);
+    const SlabId sid = onlyInSecondSlab.getSlabId();
+    ASSERT_EQ(sid.first, 1);
+    onlyInSecondSlab = CPtr<int>();
+    EXPECT_FALSE(allocator.valid(sid));
+
+    CPtr<int> recreated(5678);
+    EXPECT_EQ(recreated.getSlabId(), sid);
+    EXPECT_EQ(*recreated, 5678);
+}
+
+TEST(CPtrTest, ReentrantDestructorCannotRecycleItsOwnSlot) {
+    Allocator<ReentrantDestructorRecord> allocator;
+    SlabId sentinel = allocator.allocRaw();
+    SlabId doomed = allocator.allocate(1);
+    ReentrantDestructorRecord::allocator = &allocator;
+    ReentrantDestructorRecord::allocatedDuringDestructor = SlabId();
+    ReentrantDestructorRecord::secondDuringDestructor = SlabId();
+    ReentrantDestructorRecord::rebuildProbe = sentinel;
+    ReentrantDestructorRecord::reenter = true;
+
+    allocator.deallocate(doomed);
+    const SlabId nested = ReentrantDestructorRecord::allocatedDuringDestructor;
+    const SlabId secondNested = ReentrantDestructorRecord::secondDuringDestructor;
+    EXPECT_TRUE(nested);
+    EXPECT_NE(nested, doomed);
+    EXPECT_NE(secondNested, doomed);
+    ASSERT_TRUE(allocator.getPtr(secondNested));
+    EXPECT_EQ(allocator.getPtr(secondNested)->value, 100);
+
+    ReentrantDestructorRecord::allocator = nullptr;
+    allocator.deallocate(secondNested);
+    allocator.deallocate(nested);
+    allocator.deallocate(sentinel);
+}
+
+TEST(CPtrTest, FailedConstructorReturnsReservationToReadyList) {
+    Allocator<ThrowingConstructorRecord> allocator;
+    allocator.allocRaw(); // Preserve the (0,0) sentinel slot.
+    EXPECT_THROW(allocator.allocate(true), std::runtime_error);
+    SlabId successfulSid = allocator.allocate(false);
+    EXPECT_EQ(successfulSid, SlabId(0, 1));
+    allocator.deallocate(successfulSid);
+}
+
+TEST(CPtrTest, ReadyIndexRebuildsAcrossImmortalAndDirectRefcountTransitions) {
+    Allocator<int> allocator;
+    allocator.allocRaw();
+    SlabId first = allocator.allocate(1);
+    SlabId second = allocator.allocate(2);
+    ASSERT_TRUE(allocator.markSlabStaticImmortal(0));
+    EXPECT_FALSE(allocator.deallocate(first));
+    SlabId whileImmortal = allocator.allocate(3);
+    EXPECT_EQ(whileImmortal.first, 1);
+
+    ASSERT_TRUE(allocator.unmarkSlabStaticImmortal(0));
+    allocator.modrefs(first, -1); // model an externally reset refcount
+    SlabId reused = allocator.allocate(4);
+    EXPECT_EQ(reused, first);
+    EXPECT_EQ(*allocator.getPtr(second), 2);
+    allocator.deallocate(reused);
+    allocator.deallocate(second);
+    allocator.deallocate(whileImmortal);
+}
+
+TEST(CPtrTest, MappedPolicyDoesNotRouteThroughHeapReadyIndex) {
+    Allocator<int> allocator;
+    allocator.allocRaw();
+    std::vector<SlabId> heapSlots;
+    heapSlots.reserve(SLAB_SIZE);
+    heapSlots.push_back(allocator.allocRaw());
+    for (size_t i = 1; i < SLAB_SIZE - 1; ++i) heapSlots.push_back(allocator.allocRaw());
+    EXPECT_FALSE(allocator.slabUsesMappedBacking(0));
+
+    const auto dir = std::filesystem::temp_directory_path() / "agentc_allocator_policy_transition_test";
+    std::filesystem::remove_all(dir);
+    allocator.configureMmapFileBackedSlabs(dir.string(), "transition");
+    SlabId mapped = allocator.allocRaw();
+    EXPECT_TRUE(allocator.slabUsesMappedBacking(mapped.first));
+    allocator.setSlabBackingPolicy(ArenaSlabBackingPolicy::Heap);
+    SlabId heapAgain = allocator.allocRaw();
+    EXPECT_FALSE(allocator.slabUsesMappedBacking(heapAgain.first));
+    allocator.deallocate(mapped);
+    allocator.deallocate(heapAgain);
+    std::filesystem::remove_all(dir);
 }
 
 TEST(CPtrTest, ReallocationReusesRolledBackSlot) {

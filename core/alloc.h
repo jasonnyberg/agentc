@@ -653,12 +653,21 @@ private:
         size_t mappedBytes = 0;               // total size of mappedRegion (for msync)
         bool mappedBacking = false;
         bool staticImmortal = false;       // set when markSlabStaticImmortal() is called
+        static constexpr uint16_t kNoReadySlot = UINT16_MAX;
+        std::unique_ptr<uint16_t[]> readyNext;
+        std::unique_ptr<uint8_t[]> destroying;
+        uint16_t readyHead = kNoReadySlot;
+        uint16_t virginCursor = 0;
 
         // Heap-backed slab.
         Slab()
             : ownedInUse(new size_t[SLAB_SIZE]{}),
               inUse(ownedInUse.get()),
-              items(static_cast<T*>(calloc(SLAB_SIZE, sizeof(T)))) {}
+              items(static_cast<T*>(calloc(SLAB_SIZE, sizeof(T)))),
+              readyNext(new uint16_t[SLAB_SIZE]),
+              destroying(new uint8_t[SLAB_SIZE]{}) {
+            std::fill_n(readyNext.get(), SLAB_SIZE, kNoReadySlot);
+        }
 
         // Native file-backed slab: both inUse and items live in the mapped region.
         // File layout: [SLAB_SIZE * sizeof(size_t) inUse][SLAB_SIZE * sizeof(T) items]
@@ -666,7 +675,7 @@ private:
              std::shared_ptr<void> region, size_t totalBytes)
             : inUse(mappedInUse), items(mappedItems),
               mappedRegion(std::move(region)), mappedBytes(totalBytes),
-              mappedBacking(true) {}
+              mappedBacking(true), destroying(new uint8_t[SLAB_SIZE]{}) {}
 
         ~Slab() {
             if (!mappedBacking) free(items);
@@ -685,12 +694,82 @@ private:
     std::unordered_set<SlabId> rollbackProtectedFreeSlots;
     std::unordered_map<uint16_t, size_t> staticImmortalSlabs_;
     std::unordered_map<SlabId, size_t> staticImmortalSlots_;
+    uint64_t eligibleHeapSlabWords_[NUM_SLABS / 64] = {};
     bool lastRollbackUsedFastPath = false;
     bool lastRollbackUsedStrictFastPath = false;
+
+    void setSlabEligible(uint16_t slabIndex, bool eligible) {
+        const uint64_t mask = uint64_t{1} << (slabIndex % 64);
+        uint64_t& word = eligibleHeapSlabWords_[slabIndex / 64];
+        if (eligible) word |= mask;
+        else word &= ~mask;
+    }
+
+    void clearEligibleSlabs() {
+        std::fill_n(eligibleHeapSlabWords_, NUM_SLABS / 64, uint64_t{0});
+    }
+
+    void refreshSlabEligibility(uint16_t slabIndex) {
+        if (slabIndex >= NUM_SLABS) return;
+        Slab* slab = slabs[slabIndex];
+        setSlabEligible(slabIndex, slab && !slab->mappedBacking && !slab->staticImmortal &&
+            (slab->readyHead != Slab::kNoReadySlot || slab->virginCursor < SLAB_SIZE));
+    }
+
+    void pushReadySlot(uint16_t slabIndex, uint16_t offset) {
+        Slab* slab = slabs[slabIndex];
+        if (!slab || slab->mappedBacking || offset >= SLAB_SIZE ||
+            (slabIndex == 0 && offset == 0) || slab->destroying[offset] ||
+            slotIsStaticImmortal(SlabId(slabIndex, offset)) || slab->inUse[offset] != 0 ||
+            rollbackProtectedFreeSlots.find(SlabId(slabIndex, offset)) != rollbackProtectedFreeSlots.end()) {
+            return;
+        }
+        slab->readyNext[offset] = slab->readyHead;
+        slab->readyHead = offset;
+        refreshSlabEligibility(slabIndex);
+    }
+
+    void rebuildReadyIndex() {
+        clearEligibleSlabs();
+        for (uint16_t slabIndex = 0; slabIndex < NUM_SLABS; ++slabIndex) {
+            Slab* slab = slabs[slabIndex];
+            if (!slab) continue;
+            slab->readyHead = Slab::kNoReadySlot;
+            if (slab->mappedBacking || !slab->readyNext || slab->staticImmortal) continue;
+            slab->virginCursor = 0;
+            size_t highestLive = 0;
+            bool hasLive = false;
+            for (size_t offset = 0; offset < SLAB_SIZE; ++offset) {
+                if (slab->inUse[offset] > 0 || slab->destroying[offset] ||
+                    slotIsStaticImmortal(SlabId(slabIndex, static_cast<uint16_t>(offset)))) {
+                    highestLive = offset;
+                    hasLive = true;
+                }
+            }
+            slab->virginCursor = hasLive ? static_cast<uint16_t>(highestLive + 1) : 0;
+            // Push in descending order so the lowest recovered hole is reused first.
+            for (size_t offset = slab->virginCursor; offset-- > 1;) {
+                if (slab->inUse[offset] == 0 && !slab->destroying[offset] &&
+                    !slotIsStaticImmortal(SlabId(slabIndex, static_cast<uint16_t>(offset)))) {
+                    pushReadySlot(slabIndex, static_cast<uint16_t>(offset));
+                }
+            }
+            refreshSlabEligibility(slabIndex);
+        }
+    }
+
+    uint16_t firstEligibleSlab() const {
+        for (size_t word = 0; word < NUM_SLABS / 64; ++word) {
+            const uint64_t bits = eligibleHeapSlabWords_[word];
+            if (bits != 0) return static_cast<uint16_t>(word * 64 + __builtin_ctzll(bits));
+        }
+        return UINT16_MAX;
+    }
 
     void clearSlabsOnly() {
         for (size_t i = 0; i < NUM_SLABS; ++i) {
             if (slabs[i]) {
+                setSlabEligible(static_cast<uint16_t>(i), false);
                 delete slabs[i];
                 slabs[i] = nullptr;
             }
@@ -708,6 +787,7 @@ private:
         lastRollbackUsedFastPath = false;
         lastRollbackUsedStrictFastPath = false;
         clearSlabsOnly();
+        clearEligibleSlabs();
     }
 
     void invalidateCheckpointFastPath() {
@@ -811,7 +891,8 @@ private:
                 if (!sid) {
                     continue;
                 }
-                if (refs(sid) == 0 && rollbackProtectedFreeSlots.find(sid) == rollbackProtectedFreeSlots.end()) {
+                if (refs(sid) == 0 && !slabs[slabIndex]->destroying[offset] &&
+                    rollbackProtectedFreeSlots.find(sid) == rollbackProtectedFreeSlots.end()) {
                     return sid;
                 }
             }
@@ -925,38 +1006,83 @@ public:
     SlabId allocate(Args &&...args) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         SlabId si = allocRaw();
-        new (&slabs[si.first]->items[si.second]) T(std::forward<Args>(args)...);
+        try {
+            new (&slabs[si.first]->items[si.second]) T(std::forward<Args>(args)...);
+        } catch (...) {
+            Slab* slab = slabs[si.first];
+            slab->inUse[si.second] = 0;
+            --slab->count;
+            if (slab->count == 0 && !slab->mappedBacking) {
+                setSlabEligible(si.first, false);
+                delete slab;
+                slabs[si.first] = nullptr;
+            } else if (checkpointStack.empty() && !slab->mappedBacking) {
+                pushReadySlot(si.first, si.second);
+            }
+            throw;
+        }
         return si;
     }
 
     SlabId allocRaw() {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        SlabId si;
         if (!checkpointStack.empty()) {
-            si = allocateAppendOnlyRaw();
-            goto allocated;
+            SlabId si = allocateAppendOnlyRaw();
+            ++slabs[si.first]->count;
+            ++slabs[si.first]->inUse[si.second];
+            allocationLog.push_back(si);
+            return si;
         }
-        for (si.first = 0, si.second = 0; si.first < NUM_SLABS; ++si.first) {
-            if (slabs[si.first]) {
+
+        SlabId si;
+        if (backingPolicy_ == ArenaSlabBackingPolicy::MmapFile) {
+            // Mapped slabs retain their existing allocation behavior and format.
+            for (si.first = 0; si.first < NUM_SLABS; ++si.first) {
+                if (!slabs[si.first]) {
+                    slabs[si.first] = createOwnedSlab(si.first);
+                    si.second = 0;
+                    break;
+                }
                 for (si.second = 0; slabs[si.first]->count < SLAB_SIZE && si.second < SLAB_SIZE; ++si.second) {
-                    if (refs(si) == 0 && rollbackProtectedFreeSlots.find(si) == rollbackProtectedFreeSlots.end()) {
-                        goto allocated;
+                    if (refs(si) == 0 && !slabs[si.first]->destroying[si.second] &&
+                        rollbackProtectedFreeSlots.find(si) == rollbackProtectedFreeSlots.end()) break;
+                }
+                if (si.second < SLAB_SIZE && slabs[si.first]->count < SLAB_SIZE) break;
+            }
+            if (si.first >= NUM_SLABS) throw std::bad_alloc();
+        } else {
+            uint16_t slabIndex = firstEligibleSlab();
+            if (slabIndex == UINT16_MAX) {
+                for (slabIndex = 0; slabIndex < NUM_SLABS; ++slabIndex) {
+                    if (!slabs[slabIndex]) {
+                        slabs[slabIndex] = createOwnedSlab(slabIndex);
+                        refreshSlabEligibility(slabIndex);
+                        break;
                     }
                 }
-            } else { // allocate first unallocated slab
-                slabs[si.first] = createOwnedSlab(si.first);
-                goto allocated;
+                if (slabIndex >= NUM_SLABS) throw std::bad_alloc();
             }
+            Slab* slab = slabs[slabIndex];
+            if (slab->readyHead != Slab::kNoReadySlot) {
+                si = SlabId(slabIndex, slab->readyHead);
+                slab->readyHead = slab->readyNext[si.second];
+                slab->readyNext[si.second] = Slab::kNoReadySlot;
+            } else {
+                while (slab->virginCursor < SLAB_SIZE &&
+                       slotIsStaticImmortal(SlabId(slabIndex, slab->virginCursor))) {
+                    ++slab->virginCursor;
+                }
+                if (slab->virginCursor >= SLAB_SIZE) {
+                    refreshSlabEligibility(slabIndex);
+                    return allocRaw();
+                }
+                si = SlabId(slabIndex, slab->virginCursor++);
+            }
+            refreshSlabEligibility(slabIndex);
         }
 
-        throw std::bad_alloc(); // No more items available
-
-    allocated:
         ++slabs[si.first]->count;
-        modrefs(si);
-        if (!checkpointStack.empty()) {
-            allocationLog.push_back(si);
-        }
+        ++slabs[si.first]->inUse[si.second];
         LOG_ALLOC("allocated " << typeid(T).name() << " SlabId " << si);
         return si;
     }
@@ -987,6 +1113,7 @@ public:
     void setSlabBackingPolicy(ArenaSlabBackingPolicy policy) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         backingPolicy_ = policy;
+        rebuildReadyIndex();
     }
 
     ArenaSlabBackingPolicy slabBackingPolicy() const {
@@ -1000,6 +1127,7 @@ public:
         mmapBackingDirectory_ = std::move(directory);
         mmapBackingFilePrefix_ = std::move(filePrefix);
         backingPolicy_ = ArenaSlabBackingPolicy::MmapFile;
+        rebuildReadyIndex();
     }
 
     std::string slabBackingPath(uint16_t slabIndex) const {
@@ -1054,6 +1182,7 @@ public:
             T* mappedItems = reinterpret_cast<T*>(static_cast<char*>(mapped) + inUseBytes);
             slabs[si] = new Slab(mappedInUse, mappedItems, std::move(region), totalBytes);
         }
+        rebuildReadyIndex();
         return true;
     }
 
@@ -1167,6 +1296,7 @@ public:
             if (slabs[slabIndex]->inUse[offset] > 0) ++count;
         }
         slabs[slabIndex]->count = count;
+        rebuildReadyIndex();
         return true;
     }
 
@@ -1416,11 +1546,15 @@ public:
             }
         }
 
+        rebuildReadyIndex();
         if (!slabs[0] || refs(SlabId(0, 0)) == 0) {
-            SlabId nullSentinel = allocRaw();
-            (void)nullSentinel;
+            if (!slabs[0]) slabs[0] = new Slab();
+            slabs[0]->inUse[0] = 1;
+            ++slabs[0]->count;
+            if (slabs[0]->virginCursor == 0) slabs[0]->virginCursor = 1;
             allocationLog.clear();
         }
+        rebuildReadyIndex();
         return true;
     }
 
@@ -1473,6 +1607,7 @@ public:
             allocationLog.clear();
             rollbackProtectedFreeSlots.clear();
         }
+        rebuildReadyIndex();
         lastRollbackUsedStrictFastPath = false;
         return true;
     }
@@ -1508,6 +1643,7 @@ public:
             allocationLog.clear();
             rollbackProtectedFreeSlots.clear();
         }
+        rebuildReadyIndex();
         return true;
     }
 
@@ -1516,29 +1652,33 @@ public:
         if (slotIsStaticImmortal(si)) {
             return false;
         }
-        if (valid(si)) {
-            // Decrement reference count
-            Slab *slab = slabs[si.first];
-            modrefs(si, -1);
-            LOG_ALLOC("dereferenced " << typeid(T).name() << " SlabId " << si << ", refs now: " << refs(si));
+        if (!valid(si)) return false;
 
-            // Only deallocate if reference count reaches 0
-            if (slab->inUse[si.second] == 0) {
-                if (!checkpointStack.empty()) {
-                    rollbackProtectedFreeSlots.insert(si);
-                    invalidateCheckpointFastPath();
-                }
-                LOG_ALLOC("deleted " << typeid(T).name() << " SlabId " << si);
-                slab->items[si.second].~T();
-                --slab->count;
+        Slab* slab = slabs[si.first];
+        const bool finalReference = slab->inUse[si.second] == 1;
+        if (finalReference && slab->destroying) slab->destroying[si.second] = 1;
+        --slab->inUse[si.second];
+        LOG_ALLOC("dereferenced " << typeid(T).name() << " SlabId " << si << ", refs now: " << refs(si));
+        if (slab->inUse[si.second] != 0) return false;
 
-                if (slab->count == 0) {
-                    LOG_ALLOC("deleted " << typeid(T).name()  << " Slab " << si.first);
-                    delete slab;
-                    slabs[si.first] = nullptr;
-                    return true;
-                }
-            }
+        if (!checkpointStack.empty()) {
+            rollbackProtectedFreeSlots.insert(si);
+            invalidateCheckpointFastPath();
+        }
+        LOG_ALLOC("deleted " << typeid(T).name() << " SlabId " << si);
+        slab->items[si.second].~T();
+        if (slab->destroying) slab->destroying[si.second] = 0;
+        --slab->count;
+
+        if (slab->count == 0) {
+            LOG_ALLOC("deleted " << typeid(T).name()  << " Slab " << si.first);
+            setSlabEligible(si.first, false);
+            delete slab;
+            slabs[si.first] = nullptr;
+            return true;
+        }
+        if (checkpointStack.empty()) {
+            pushReadySlot(si.first, si.second);
         }
         return false;
     }
@@ -1580,7 +1720,11 @@ public:
             if (slotIsStaticImmortal(si)) {
                 return;
             }
-            slabs[si.first]->inUse[si.second] += delta; 
+            if (delta > 0 && slabs[si.first]->inUse[si.second] == 0) {
+                return; // A retain cannot resurrect a released slot.
+            }
+            slabs[si.first]->inUse[si.second] += delta;
+            if (delta < 0) rebuildReadyIndex();
         }
     }
 
@@ -1611,6 +1755,7 @@ public:
         }
         ++staticImmortalSlabs_[slabIndex];
         slabs[slabIndex]->staticImmortal = true;
+        rebuildReadyIndex();
         return true;
     }
 
@@ -1632,6 +1777,7 @@ public:
         if (--it->second == 0) {
             staticImmortalSlabs_.erase(it);
             slabs[slabIndex]->staticImmortal = false;
+            rebuildReadyIndex();
         }
         return true;
     }
@@ -1655,6 +1801,7 @@ public:
         for (size_t i = 0; i < NUM_SLABS; ++i) {
             if (slabs[i]) slabs[i]->staticImmortal = false;
         }
+        rebuildReadyIndex();
     }
 
     size_t staticImmortalSlabCount() const {

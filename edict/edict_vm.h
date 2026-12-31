@@ -124,7 +124,7 @@ public:
     void setRewriteMode(RewriteMode mode) { rewrite_mode = mode; }
     LookupMode getLookupMode() const { return lookup_mode; }
     void setLookupMode(LookupMode mode) { lookup_mode = mode; }
-    CPtr<agentc::ListreeValue> getLastRewriteTrace() const { return last_rewrite_trace; }
+    CPtr<agentc::ListreeValue> getLastRewriteTrace() const;
     bool getAllowUnsafeFfiCalls() const { return allow_unsafe_ffi_calls; }
     void setAllowUnsafeFfiCalls(bool allow) { allow_unsafe_ffi_calls = allow; }
 
@@ -381,7 +381,10 @@ private:
     void runStartupBootstrapPrelude();
 
     RewriteMode rewrite_mode = RewriteMode::Auto;
-    CPtr<agentc::ListreeValue> last_rewrite_trace;
+    enum class RewriteTraceShortcut { None, Off, Manual, NoRules };
+    RewriteTraceShortcut rewrite_trace_shortcut = RewriteTraceShortcut::None;
+    RewriteMode rewrite_trace_mode = RewriteMode::Auto;
+    mutable CPtr<agentc::ListreeValue> last_rewrite_trace;
     bool allow_unsafe_ffi_calls = false;
 
     // Code frame helpers

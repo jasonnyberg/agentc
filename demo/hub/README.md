@@ -85,7 +85,10 @@ python3 -B demo/hub/benchmark.py --runs 3 --messages 2000 --batches 100 --idle 1
 ```
 
 Use `--binary PATH` to select another kernel or `--cases relay ring8 rpc mapped slow`
-to select individual workloads. `hub_benchmark_smoke` exercises the same checks
+to select individual workloads. Add `--rewrite-off` to disable rewrite rules in
+the generated supervisor and worker fixtures without changing VM defaults.
+The runner records the selected mode in its JSON output.
+`hub_benchmark_smoke` exercises the same checks
 with small counts under CTest when Python is available. It sets no rate target.
 See [the original Release baseline](baseline-7a.md) and the
 [worker memory follow-up](#worker-memory-check).
