@@ -1724,7 +1724,7 @@ public:
                 return; // A retain cannot resurrect a released slot.
             }
             slabs[si.first]->inUse[si.second] += delta;
-            if (delta < 0) rebuildReadyIndex();
+            if (delta < 0 && slabs[si.first]->inUse[si.second] == 0) rebuildReadyIndex();
         }
     }
 

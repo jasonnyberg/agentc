@@ -394,6 +394,44 @@ TEST(CPtrTest, RecyclesReleasedSlotsInDeterministicLifoOrderAndKeepsLiveNeighbor
     EXPECT_EQ(*live, 2);
 }
 
+struct ReadyIndexRetainProbe {
+    explicit ReadyIndexRetainProbe(int value) : value(value) {}
+    int value;
+};
+
+TEST(CPtrTest, NonfinalDecrementPreservesReadySlotLifoOrder) {
+    Allocator<ReadyIndexRetainProbe> allocator;
+    allocator.allocRaw(); // Preserve the allocator's (0,0) null sentinel.
+    const SlabId anchor = allocator.allocate(1);
+    const SlabId firstHole = allocator.allocate(2);
+    const SlabId secondHole = allocator.allocate(3);
+    allocator.deallocate(firstHole);
+    allocator.deallocate(secondHole);
+
+    ASSERT_EQ(allocator.refs(anchor), 1u);
+    allocator.modrefs(anchor, 1);
+    allocator.modrefs(anchor, -1);
+    EXPECT_EQ(allocator.refs(anchor), 1u);
+    ASSERT_NE(allocator.getPtr(anchor), nullptr);
+    EXPECT_TRUE(allocator.getPtr(anchor)->value == 1);
+
+    const SlabId reused = allocator.allocate(4);
+    EXPECT_EQ(reused, secondHole);
+    EXPECT_NE(reused, firstHole);
+    EXPECT_NE(reused, anchor);
+    EXPECT_EQ(allocator.refs(anchor), 1u);
+    EXPECT_TRUE(allocator.getPtr(anchor)->value == 1);
+    EXPECT_TRUE(allocator.getPtr(reused)->value == 4);
+    const SlabId other = allocator.allocate(5);
+    EXPECT_EQ(other, firstHole);
+    EXPECT_NE(other, reused);
+    EXPECT_TRUE(allocator.getPtr(other)->value == 5);
+
+    allocator.deallocate(other);
+    allocator.deallocate(reused);
+    allocator.deallocate(anchor);
+}
+
 TEST(CPtrTest, EmptySlabCanBeDeletedAndRecreatedWithoutStaleReadyEntries) {
     auto& allocator = Allocator<int>::getAllocator();
     allocator.resetForTests();
