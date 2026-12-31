@@ -256,6 +256,37 @@ TEST(CPtrTest, MoveSemantics) {
     EXPECT_FALSE(bool(ptr1)); // Moved from
 }
 
+TEST(CPtrTest, CopyMoveImmortalAndInvalidatedReleaseStayBalanced) {
+    auto& allocator = Allocator<int>::getAllocator();
+    allocator.resetForTests();
+
+    CPtr<int> original(41);
+    const SlabId sid = original.getSlabId();
+    {
+        CPtr<int> copied(original);
+        CPtr<int> moved(std::move(copied));
+        EXPECT_FALSE(static_cast<bool>(copied));
+        EXPECT_EQ(original.refs(), 2u);
+        EXPECT_EQ(*moved, 41);
+    }
+    EXPECT_EQ(original.refs(), 1u);
+
+    ASSERT_TRUE(allocator.markSlotStaticImmortal(sid));
+    {
+        CPtr<int> immortalCopy(original);
+        EXPECT_EQ(original.refs(), 1u);
+    }
+    EXPECT_TRUE(allocator.unmarkSlotStaticImmortal(sid));
+    EXPECT_EQ(original.refs(), 1u);
+
+    const SlabId staleSid = original.getSlabId();
+    CPtr<int> stale = CPtr<int>::adoptRaw(staleSid);
+    original = CPtr<int>();
+    EXPECT_FALSE(allocator.valid(staleSid));
+    stale = CPtr<int>(); // deallocate safely ignores the invalidated handle
+    EXPECT_FALSE(allocator.valid(staleSid));
+}
+
 TEST(CPtrTest, CheckpointRollbackInvalidatesTransientAllocation) {
     auto& allocator = Allocator<int>::getAllocator();
     auto checkpoint = allocator.checkpoint();

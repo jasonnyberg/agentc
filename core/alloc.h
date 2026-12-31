@@ -698,6 +698,26 @@ private:
     bool lastRollbackUsedFastPath = false;
     bool lastRollbackUsedStrictFastPath = false;
 
+    // These helpers require mutex_ and avoid recursive lock traffic in compound
+    // operations while keeping every slot read inside the allocator lock.
+    bool liveSlotUnderLock(SlabId si) const {
+        return bool(si) && si.first < NUM_SLABS && slabs[si.first] &&
+            si.second < SLAB_SIZE && slabs[si.first]->inUse[si.second] > 0;
+    }
+
+    size_t refsUnderLock(SlabId si) const {
+        return si.first < NUM_SLABS && slabs[si.first] && si.second < SLAB_SIZE
+            ? slabs[si.first]->inUse[si.second] : 0;
+    }
+
+    bool slotIsStaticImmortalUnderLock(SlabId si) const {
+        if (si.first < NUM_SLABS && slabs[si.first] && slabs[si.first]->staticImmortal) {
+            return true;
+        }
+        return staticImmortalSlabs_.find(si.first) != staticImmortalSlabs_.end() ||
+            staticImmortalSlots_.find(si) != staticImmortalSlots_.end();
+    }
+
     void setSlabEligible(uint16_t slabIndex, bool eligible) {
         const uint64_t mask = uint64_t{1} << (slabIndex % 64);
         uint64_t& word = eligibleHeapSlabWords_[slabIndex / 64];
@@ -720,7 +740,7 @@ private:
         Slab* slab = slabs[slabIndex];
         if (!slab || slab->mappedBacking || offset >= SLAB_SIZE ||
             (slabIndex == 0 && offset == 0) || slab->destroying[offset] ||
-            slotIsStaticImmortal(SlabId(slabIndex, offset)) || slab->inUse[offset] != 0 ||
+            slotIsStaticImmortalUnderLock(SlabId(slabIndex, offset)) || slab->inUse[offset] != 0 ||
             rollbackProtectedFreeSlots.find(SlabId(slabIndex, offset)) != rollbackProtectedFreeSlots.end()) {
             return;
         }
@@ -741,7 +761,7 @@ private:
             bool hasLive = false;
             for (size_t offset = 0; offset < SLAB_SIZE; ++offset) {
                 if (slab->inUse[offset] > 0 || slab->destroying[offset] ||
-                    slotIsStaticImmortal(SlabId(slabIndex, static_cast<uint16_t>(offset)))) {
+                    slotIsStaticImmortalUnderLock(SlabId(slabIndex, static_cast<uint16_t>(offset)))) {
                     highestLive = offset;
                     hasLive = true;
                 }
@@ -750,7 +770,7 @@ private:
             // Push in descending order so the lowest recovered hole is reused first.
             for (size_t offset = slab->virginCursor; offset-- > 1;) {
                 if (slab->inUse[offset] == 0 && !slab->destroying[offset] &&
-                    !slotIsStaticImmortal(SlabId(slabIndex, static_cast<uint16_t>(offset)))) {
+                    !slotIsStaticImmortalUnderLock(SlabId(slabIndex, static_cast<uint16_t>(offset)))) {
                     pushReadySlot(slabIndex, static_cast<uint16_t>(offset));
                 }
             }
@@ -1044,7 +1064,7 @@ public:
                     break;
                 }
                 for (si.second = 0; slabs[si.first]->count < SLAB_SIZE && si.second < SLAB_SIZE; ++si.second) {
-                    if (refs(si) == 0 && !slabs[si.first]->destroying[si.second] &&
+                    if (refsUnderLock(si) == 0 && !slabs[si.first]->destroying[si.second] &&
                         rollbackProtectedFreeSlots.find(si) == rollbackProtectedFreeSlots.end()) break;
                 }
                 if (si.second < SLAB_SIZE && slabs[si.first]->count < SLAB_SIZE) break;
@@ -1069,7 +1089,7 @@ public:
                 slab->readyNext[si.second] = Slab::kNoReadySlot;
             } else {
                 while (slab->virginCursor < SLAB_SIZE &&
-                       slotIsStaticImmortal(SlabId(slabIndex, slab->virginCursor))) {
+                       slotIsStaticImmortalUnderLock(SlabId(slabIndex, slab->virginCursor))) {
                     ++slab->virginCursor;
                 }
                 if (slab->virginCursor >= SLAB_SIZE) {
@@ -1649,10 +1669,7 @@ public:
 
     bool deallocate(SlabId si) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        if (slotIsStaticImmortal(si)) {
-            return false;
-        }
-        if (!valid(si)) return false;
+        if (slotIsStaticImmortalUnderLock(si) || !liveSlotUnderLock(si)) return false;
 
         Slab* slab = slabs[si.first];
         const bool finalReference = slab->inUse[si.second] == 1;
@@ -1685,7 +1702,7 @@ public:
 
     T *getPtr(SlabId si) const {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        return valid(si) ? &(slabs[si.first]->items[si.second]) : nullptr;
+        return liveSlotUnderLock(si) ? &(slabs[si.first]->items[si.second]) : nullptr;
     }
 
     SlabId getSlabId(const T *ptr) const {
@@ -1707,45 +1724,35 @@ public:
 
     bool valid(SlabId si) const {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        if (!si) return false;
-        if (si.first < NUM_SLABS && slabs[si.first] && si.second < SLAB_SIZE) {
-            return refs(si) > 0;
-        }
-        return false;
+        return liveSlotUnderLock(si);
     }
 
-    void modrefs(SlabId si, int delta = 1) { 
+    void modrefs(SlabId si, int delta = 1) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        if (si.first < NUM_SLABS && slabs[si.first] && si.second < SLAB_SIZE) {
-            if (slotIsStaticImmortal(si)) {
-                return;
-            }
-            if (delta > 0 && slabs[si.first]->inUse[si.second] == 0) {
-                return; // A retain cannot resurrect a released slot.
-            }
-            slabs[si.first]->inUse[si.second] += delta;
-            if (delta < 0 && slabs[si.first]->inUse[si.second] == 0) rebuildReadyIndex();
+        if (si.first >= NUM_SLABS || !slabs[si.first] || si.second >= SLAB_SIZE ||
+            slotIsStaticImmortalUnderLock(si)) {
+            return;
         }
+        Slab* slab = slabs[si.first];
+        if (delta > 0 && slab->inUse[si.second] == 0) {
+            return; // A retain cannot resurrect a released slot.
+        }
+        slab->inUse[si.second] += delta;
+        if (delta < 0 && slab->inUse[si.second] == 0) rebuildReadyIndex();
     }
 
     bool tryRetain(SlabId si) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        if (!si) return false;
-        if (si.first < NUM_SLABS && slabs[si.first] && si.second < SLAB_SIZE && slabs[si.first]->inUse[si.second] > 0) {
-            if (!slotIsStaticImmortal(si)) {
-                slabs[si.first]->inUse[si.second] += 1;
-            }
-            return true;
+        if (!liveSlotUnderLock(si)) return false;
+        if (!slotIsStaticImmortalUnderLock(si)) {
+            ++slabs[si.first]->inUse[si.second];
         }
-        return false;
+        return true;
     }
-    
-    size_t refs(const SlabId si) const { 
+
+    size_t refs(const SlabId si) const {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        if (si.first < NUM_SLABS && slabs[si.first] && si.second < SLAB_SIZE) {
-            return slabs[si.first]->inUse[si.second]; 
-        }
-        return 0;
+        return refsUnderLock(si);
     }
 
     bool markSlabStaticImmortal(uint16_t slabIndex) {
@@ -1761,7 +1768,7 @@ public:
 
     bool markSlotStaticImmortal(SlabId si) {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        if (!valid(si)) {
+        if (!liveSlotUnderLock(si)) {
             return false;
         }
         ++staticImmortalSlots_[si];
@@ -1821,12 +1828,7 @@ public:
 
     bool slotIsStaticImmortal(SlabId si) const {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        // Fast path: if the entire slab is immortal, all slots are immortal.
-        if (si.first < NUM_SLABS && slabs[si.first] && slabs[si.first]->staticImmortal) {
-            return true;
-        }
-        return staticImmortalSlabs_.find(si.first) != staticImmortalSlabs_.end()
-            || staticImmortalSlots_.find(si) != staticImmortalSlots_.end();
+        return slotIsStaticImmortalUnderLock(si);
     }
 
     bool lastRollbackUsedWatermarkFastPath() const {
@@ -1932,11 +1934,8 @@ public:
         : std::is_same<decltype(U::unwind(std::declval<SlabId>())), bool> {};
 
     ~CPtr() {
-        if (Allocator<T>::getAllocator().valid(slabId)) {
-            if (Allocator<T>::getAllocator().deallocate(slabId)) {
-                // Was last reference, object is being deleted. 
-                // In J3, destructors handle buffer cleanup.
-            }
+        if (slabId) {
+            Allocator<T>::getAllocator().deallocate(slabId);
         }
     }
 

@@ -540,6 +540,7 @@ bool EdictVM::rollbackTransaction(EdictVM::TransactionCheckpoint& checkpoint) {
     scan_depth = checkpoint.savedScanDepth;
     if (checkpoint.restoreCodeResource) {
         code_ips_ = checkpoint.savedCodeIps;
+        ++code_stack_revision_;
     }
 
     bool ok = true;
